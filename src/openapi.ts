@@ -1,0 +1,231 @@
+const schema = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const response = (name: string) => ({ $ref: `#/components/responses/${name}` });
+const header = (name: string) => ({ $ref: `#/components/headers/${name}` });
+
+const requestIdHeaders = { "X-Request-ID": header("RequestId") };
+const createdHeaders = {
+  ...requestIdHeaders,
+  "Idempotency-Replayed": header("IdempotencyReplayed"),
+};
+const exportHeaders = {
+  ...requestIdHeaders,
+  "Content-Disposition": header("ExportDisposition"),
+  "Cache-Control": header("NoStore"),
+};
+
+function jsonResponse(description: string, schemaName: string, headers = requestIdHeaders) {
+  return {
+    description,
+    headers,
+    content: { "application/json": { schema: schema(schemaName) } },
+  };
+}
+
+const creationErrors = {
+  "400": response("InvalidInput"),
+  "409": response("IdempotencyConflict"),
+  "413": response("BodyTooLarge"),
+  "415": response("UnsupportedMediaType"),
+  "500": response("InternalError"),
+  "503": response("IdempotencyCapacity"),
+};
+const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
+
+export const openApiDocument = {
+  openapi: "3.1.0",
+  info: {
+    title: "Codex Daily Lab API",
+    version: "0.1.0",
+    description: "Task management API. Unknown paths return 404. Unsupported methods return 405 with an Allow header.",
+  },
+  paths: {
+    "/health": {
+      get: {
+        operationId: "getHealth",
+        summary: "Check API availability",
+        responses: { "200": jsonResponse("Service is running", "Health") },
+      },
+    },
+    "/tasks": {
+      get: {
+        operationId: "listTasks",
+        summary: "List all tasks in ascending ID order",
+        responses: {
+          "200": jsonResponse("Task list", "TaskList"),
+          "500": response("InternalError"),
+        },
+      },
+      post: {
+        operationId: "createTask",
+        summary: "Create one task",
+        parameters: [idempotencyParameter],
+        requestBody: {
+          required: true,
+          description: "JSON request body, at most 4 KiB.",
+          content: { "application/json": { schema: schema("TaskInput") } },
+        },
+        responses: {
+          "201": jsonResponse("Created task or original result of a retry", "Task", createdHeaders),
+          ...creationErrors,
+        },
+      },
+    },
+    "/tasks/batch": {
+      post: {
+        operationId: "createTaskBatch",
+        summary: "Create up to 50 tasks atomically",
+        parameters: [idempotencyParameter],
+        requestBody: {
+          required: true,
+          description: "JSON request body, at most 32 KiB. Every task must be valid before saving.",
+          content: { "application/json": { schema: schema("TaskBatchInput") } },
+        },
+        responses: {
+          "201": jsonResponse("Created tasks in input order or original result of a retry", "TaskList", createdHeaders),
+          ...creationErrors,
+        },
+      },
+    },
+    "/tasks/import": {
+      post: {
+        operationId: "importTasks",
+        summary: "Import up to 50 tasks from NDJSON",
+        parameters: [idempotencyParameter],
+        requestBody: {
+          required: true,
+          description: "UTF-8 NDJSON, 1 to 50 records, at most 32 KiB. New IDs are allocated. All records must be valid.",
+          content: {
+            "application/x-ndjson": {
+              schema: { type: "string" },
+              example: '{"title":"First task"}\n{"id":10,"title":"Second task"}\n',
+            },
+          },
+        },
+        responses: {
+          "201": jsonResponse("Imported tasks in input order or original result of a retry", "TaskList", createdHeaders),
+          ...creationErrors,
+        },
+      },
+    },
+    "/tasks/export": {
+      get: {
+        operationId: "exportTasks",
+        summary: "Download all tasks as NDJSON",
+        responses: {
+          "200": {
+            description: "UTF-8 NDJSON in ascending ID order, with one JSON task per line. May be empty.",
+            headers: exportHeaders,
+            content: {
+              "application/x-ndjson": {
+                schema: { type: "string" },
+                example: '{"id":1,"title":"First task"}\n',
+              },
+            },
+          },
+          "500": response("InternalError"),
+        },
+      },
+      head: {
+        operationId: "getExportHeaders",
+        summary: "Get NDJSON download headers",
+        responses: {
+          "200": { description: "Download headers without a response body", headers: exportHeaders },
+          "500": { description: "Internal error without a response body", headers: requestIdHeaders },
+        },
+      },
+    },
+    "/openapi.json": {
+      get: {
+        operationId: "getOpenApiDocument",
+        summary: "Read the OpenAPI document",
+        responses: { "200": jsonResponse("OpenAPI 3.1 document", "OpenApiDocument") },
+      },
+      head: {
+        operationId: "getOpenApiHeaders",
+        summary: "Get the OpenAPI document headers",
+        responses: { "200": { description: "JSON document headers without a response body", headers: requestIdHeaders } },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Health: {
+        type: "object",
+        required: ["status"],
+        properties: { status: { type: "string", const: "ok" } },
+      },
+      Task: {
+        type: "object",
+        required: ["id", "title"],
+        properties: {
+          id: { type: "integer", minimum: 1 },
+          title: { type: "string", minLength: 1, maxLength: 120 },
+        },
+      },
+      TaskInput: {
+        type: "object",
+        required: ["title"],
+        properties: {
+          title: { type: "string", description: "1 to 120 Unicode code points after trimming whitespace." },
+        },
+      },
+      TaskList: {
+        type: "object",
+        required: ["tasks"],
+        properties: { tasks: { type: "array", items: schema("Task") } },
+      },
+      TaskBatchInput: {
+        type: "object",
+        required: ["tasks"],
+        properties: { tasks: { type: "array", minItems: 1, maxItems: 50, items: schema("TaskInput") } },
+      },
+      ErrorResponse: {
+        type: "object",
+        required: ["error"],
+        properties: {
+          error: { type: "string" },
+          index: { type: "integer", minimum: 0, description: "Index of the invalid task or NDJSON line, when applicable." },
+        },
+      },
+      OpenApiDocument: { type: "object", required: ["openapi", "info", "paths"] },
+    },
+    parameters: {
+      IdempotencyKey: {
+        name: "Idempotency-Key",
+        in: "header",
+        required: false,
+        description: "Scoped to the operation and valid for 10 minutes. Reusing it with an equivalent title or ordered title list replays the original result.",
+        schema: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" },
+      },
+    },
+    headers: {
+      RequestId: {
+        description: "Server-generated request identifier",
+        required: true,
+        schema: { type: "string", format: "uuid" },
+      },
+      IdempotencyReplayed: {
+        description: "Present when the request uses an idempotency key",
+        schema: { type: "string", enum: ["true", "false"] },
+      },
+      ExportDisposition: {
+        description: "Suggested download file name",
+        required: true,
+        schema: { type: "string", const: 'attachment; filename="tasks.ndjson"' },
+      },
+      NoStore: {
+        description: "Export response caching policy",
+        required: true,
+        schema: { type: "string", const: "no-store" },
+      },
+    },
+    responses: {
+      InvalidInput: jsonResponse("Invalid body, task, or idempotency key", "ErrorResponse"),
+      IdempotencyConflict: jsonResponse("The key was already used with a different payload", "ErrorResponse"),
+      BodyTooLarge: jsonResponse("Request body exceeds the byte limit", "ErrorResponse"),
+      UnsupportedMediaType: jsonResponse("Unexpected or missing Content-Type", "ErrorResponse"),
+      InternalError: jsonResponse("Internal server or storage error", "ErrorResponse"),
+      IdempotencyCapacity: jsonResponse("The maximum of 1,000 active keys for this operation has been reached", "ErrorResponse"),
+    },
+  },
+};

@@ -112,6 +112,16 @@ curl -X POST http://127.0.0.1:3000/tasks/import \
   --data-binary @tasks.ndjson
 ```
 
+## API仕様を確認
+
+`GET /openapi.json` は、APIのエンドポイント、リクエスト・レスポンスの形式、エラーコード、
+ヘッダーを OpenAPI 3.1 のJSONで返します。`HEAD` でも仕様の取得可否を確認できます。
+APIクライアントやドキュメントツールに渡して利用できます。
+
+```sh
+curl -f http://127.0.0.1:3000/openapi.json
+```
+
 ## リクエストをログから追跡
 
 API が処理するリクエストにはサーバーが UUID を割り当て、応答の

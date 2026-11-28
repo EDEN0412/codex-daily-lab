@@ -1,3 +1,4 @@
+import { openApiDocument } from "./openapi.js";
 import { TextDecoder } from "node:util";
 import { TaskIdempotency } from "./idempotency.js";
 import { randomUUID } from "node:crypto";
@@ -288,6 +289,15 @@ export function createApi(databasePath = ":memory:") {
           sendJson(response, 500, { error: "Internal server error" });
         }
       });
+      return;
+    }
+
+    if (path === "/openapi.json") {
+      if (request.method === "GET" || request.method === "HEAD") {
+        sendJson(response, 200, openApiDocument);
+      } else {
+        sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
+      }
       return;
     }
 
