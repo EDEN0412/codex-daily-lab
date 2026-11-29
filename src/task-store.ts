@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { migrateDatabase } from "./migrations.js";
 
 export interface Task {
   id: number;
@@ -17,21 +18,8 @@ function toTask(row: TaskRow): Task {
 export function openTaskDatabase(path: string): DatabaseSync {
   const database = new DatabaseSync(path);
   try {
-    database.exec(`
-      PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        title_json TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS task_idempotency (
-        scope TEXT NOT NULL,
-        key TEXT NOT NULL,
-        fingerprint TEXT NOT NULL,
-        response_json TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        PRIMARY KEY (scope, key)
-      ) STRICT;
-    `);
+    database.exec("PRAGMA busy_timeout = 5000");
+    migrateDatabase(database);
     return database;
   } catch (error) {
     database.close();
