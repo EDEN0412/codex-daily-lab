@@ -9,6 +9,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
+    "backup": "npm run build && node dist/backup.js",
     "lint": "eslint . --max-warnings 0",
     "test": "npm run build && node --test"
   },
