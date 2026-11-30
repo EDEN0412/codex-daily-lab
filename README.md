@@ -54,6 +54,21 @@ TASK_DB_PATH=data/tasks.sqlite npm start
 対応するバージョンより新しいデータベースでの起動も中止します。
 バージョン2では期限切れの冪等性キーを削除するクエリにインデックスを追加しています。
 
+### SQLiteのバックアップ
+
+サーバーが稼働中でも、ファイルに保存されたタスク、冪等性キー、スキーマを
+整合性のあるSQLiteスナップショットとしてバックアップできます。
+
+```sh
+mkdir -p data/backups
+TASK_DB_PATH=data/tasks.sqlite npm run backup -- data/backups/tasks.sqlite
+```
+
+コピー後に `PRAGMA integrity_check` を実行し、検証したファイルを保存します。
+保存先は新しいファイル名を指定してください。既存ファイルがある場合や、処理に失敗した場合は
+エラー終了します。バックアップにはタスクの内容も含まれるため、保存先は適切なアクセス権で管理してください。
+バックアップを確認・利用する際は、新しいDBファイルとして `TASK_DB_PATH` に指定して起動できます。
+
 ## タスクを一括登録
 
 `POST /tasks/batch` に `Content-Type: application/json` を指定し、`{"tasks":[{"title":"…"}]}` を送ります。
