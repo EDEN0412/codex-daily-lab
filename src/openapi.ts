@@ -7,6 +7,7 @@ const createdHeaders = {
   ...requestIdHeaders,
   "Idempotency-Replayed": header("IdempotencyReplayed"),
 };
+const metricsHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
 const exportHeaders = {
   ...requestIdHeaders,
   "Content-Disposition": header("ExportDisposition"),
@@ -134,6 +135,18 @@ export const openApiDocument = {
         },
       },
     },
+    "/metrics": {
+      get: {
+        operationId: "getRequestMetrics",
+        summary: "Read request metrics for this server instance",
+        responses: { "200": jsonResponse("In-memory metrics since server startup", "RequestMetrics", metricsHeaders) },
+      },
+      head: {
+        operationId: "getMetricsHeaders",
+        summary: "Get request metrics headers",
+        responses: { "200": { description: "Metrics headers without a response body", headers: metricsHeaders } },
+      },
+    },
     "/openapi.json": {
       get: {
         operationId: "getOpenApiDocument",
@@ -153,6 +166,35 @@ export const openApiDocument = {
         type: "object",
         required: ["status"],
         properties: { status: { type: "string", const: "ok" } },
+      },
+      RequestMetrics: {
+        type: "object",
+        required: ["requests", "responseTimeMs"],
+        properties: {
+          requests: {
+            type: "object",
+            required: ["completed", "aborted", "clientErrors", "serverErrors", "errorRate"],
+            properties: {
+              completed: { type: "integer", minimum: 0 },
+              aborted: { type: "integer", minimum: 0 },
+              clientErrors: { type: "integer", minimum: 0, description: "Completed responses with status 4xx." },
+              serverErrors: { type: "integer", minimum: 0, description: "Completed responses with status 5xx." },
+              errorRate: {
+                type: "number", minimum: 0, maximum: 1,
+                description: "Fraction of completed responses with status 4xx or 5xx, or zero before the first completion.",
+              },
+            },
+          },
+          responseTimeMs: {
+            type: "object",
+            description: "Time from receipt by the HTTP request handler to completion. Both values start at zero.",
+            required: ["average", "max"],
+            properties: {
+              average: { type: "number", minimum: 0 },
+              max: { type: "number", minimum: 0 },
+            },
+          },
+        },
       },
       Task: {
         type: "object",
@@ -214,7 +256,7 @@ export const openApiDocument = {
         schema: { type: "string", const: 'attachment; filename="tasks.ndjson"' },
       },
       NoStore: {
-        description: "Export response caching policy",
+        description: "Response caching policy",
         required: true,
         schema: { type: "string", const: "no-store" },
       },

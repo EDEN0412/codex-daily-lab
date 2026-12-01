@@ -1,3 +1,4 @@
+import { createRequestMetrics } from "./metrics.js";
 import { openApiDocument } from "./openapi.js";
 import { TextDecoder } from "node:util";
 import { TaskIdempotency } from "./idempotency.js";
@@ -257,6 +258,7 @@ async function createTaskBatch(
 export function createApi(databasePath = ":memory:") {
   const database = openTaskDatabase(databasePath);
   const tasks = new TaskStore(database);
+  const metrics = createRequestMetrics();
   const idempotency = new TaskIdempotency<Task>(database, "single");
   const importIdempotency = new TaskIdempotency<Task[]>(database, "import");
   const batchIdempotency = new TaskIdempotency<Task[]>(database, "batch");
@@ -268,6 +270,9 @@ export function createApi(databasePath = ":memory:") {
   function handleRequest(request: IncomingMessage, response: ServerResponse): void {
     response.setHeader("X-Request-ID", randomUUID());
     const path = request.url?.split("?", 1)[0];
+    if (path !== "/metrics") {
+      metrics.observe(response);
+    }
     if (path === "/health") {
       if (request.method === "GET") {
         sendJson(response, 200, { status: "ok" });
@@ -289,6 +294,19 @@ export function createApi(databasePath = ":memory:") {
           sendJson(response, 500, { error: "Internal server error" });
         }
       });
+      return;
+    }
+
+    if (path === "/metrics") {
+      const headers = { "Cache-Control": "no-store" };
+      if (request.method === "GET") {
+        sendJson(response, 200, metrics.snapshot(), headers);
+      } else if (request.method === "HEAD") {
+        response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+        response.end();
+      } else {
+        sendJson(response, 405, { error: "Method not allowed" }, { ...headers, Allow: "GET, HEAD" });
+      }
       return;
     }
 

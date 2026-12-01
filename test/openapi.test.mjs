@@ -49,6 +49,7 @@ test("OpenAPI document has valid local references and describes the available AP
     "/tasks/batch": ["post"],
     "/tasks/import": ["post"],
     "/tasks/export": ["get", "head"],
+    "/metrics": ["get", "head"],
     "/openapi.json": ["get", "head"],
   };
   for (const [path, methods] of Object.entries(expectedMethods)) {
@@ -68,6 +69,8 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks", status: 200 },
     { path: "/tasks/export", status: 200 },
     { path: "/tasks/export", method: "HEAD", status: 200 },
+    { path: "/metrics", status: 200 },
+    { path: "/metrics", method: "HEAD", status: 200 },
     { path: "/openapi.json", method: "HEAD", status: 200 },
     { path: "/tasks", method: "POST", body: '{"title":"First"}', status: 201, key: "one" },
     { path: "/tasks", method: "POST", body: '{"title":"Different"}', status: 409, key: "one" },
