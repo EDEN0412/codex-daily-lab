@@ -138,7 +138,7 @@ export const openApiDocument = {
     "/metrics": {
       get: {
         operationId: "getRequestMetrics",
-        summary: "Read request metrics for this server instance",
+        summary: "Read aggregate and per-route request metrics for this server instance",
         responses: { "200": jsonResponse("In-memory metrics since server startup", "RequestMetrics", metricsHeaders) },
       },
       head: {
@@ -168,6 +168,23 @@ export const openApiDocument = {
         properties: { status: { type: "string", const: "ok" } },
       },
       RequestMetrics: {
+        allOf: [
+          schema("RequestTotals"),
+          {
+            type: "object",
+            required: ["routes"],
+            properties: {
+              routes: {
+                type: "object",
+                description: "Counters per documented path except /metrics. Unknown paths share the unmatched bucket.",
+                required: ["unmatched"],
+                additionalProperties: schema("RequestTotals"),
+              },
+            },
+          },
+        ],
+      },
+      RequestTotals: {
         type: "object",
         required: ["requests", "responseTimeMs"],
         properties: {

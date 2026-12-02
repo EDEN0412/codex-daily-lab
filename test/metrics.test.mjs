@@ -7,6 +7,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createApi } from "../dist/api.js";
+import { openApiDocument } from "../dist/openapi.js";
+
+const emptyTotals = {
+  requests: { completed: 0, aborted: 0, clientErrors: 0, serverErrors: 0, errorRate: 0 },
+  responseTimeMs: { average: 0, max: 0 },
+};
 
 async function start(t, databasePath) {
   const server = createApi(databasePath).listen(0, "127.0.0.1");
@@ -27,15 +33,13 @@ test("metrics start at zero and exclude GET, HEAD, and rejected metrics requests
   assert.equal(rejected.headers.get("allow"), "GET, HEAD");
   assert.deepEqual(await rejected.json(), { error: "Method not allowed" });
 
-  const expected = {
-    requests: { completed: 0, aborted: 0, clientErrors: 0, serverErrors: 0, errorRate: 0 },
-    responseTimeMs: { average: 0, max: 0 },
-  };
+  const routeNames = Object.keys(openApiDocument.paths).filter((path) => path !== "/metrics");
+  const routes = Object.fromEntries([...routeNames, "unmatched"].map((route) => [route, emptyTotals]));
   for (const path of ["/metrics", "/metrics?poll=2"]) {
     const response = await fetch(url + path);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.deepEqual(await response.json(), expected);
+    assert.deepEqual(await response.json(), { ...emptyTotals, routes });
   }
 });
 
@@ -54,12 +58,17 @@ test("metrics count completed requests by status and report response times", asy
     database.close();
   }
 
-  const health = await fetch(url + "/health");
+  const health = await fetch(url + "/health?probe=1");
   assert.equal(health.status, 200);
   await health.text();
-  const missing = await fetch(url + "/missing?test=123");
-  assert.equal(missing.status, 404);
-  await missing.text();
+  for (const path of ["/missing?test=123", "/__proto__"]) {
+    const missing = await fetch(url + path);
+    assert.equal(missing.status, 404);
+    await missing.text();
+  }
+  const unsupportedMethod = await fetch(url + "/health", { method: "POST" });
+  assert.equal(unsupportedMethod.status, 405);
+  await unsupportedMethod.text();
   const failed = await fetch(url + "/tasks", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -70,11 +79,26 @@ test("metrics count completed requests by status and report response times", asy
 
   const snapshot = await (await fetch(url + "/metrics")).json();
   assert.deepEqual(snapshot.requests, {
-    completed: 3, aborted: 0, clientErrors: 1, serverErrors: 1, errorRate: 2 / 3,
+    completed: 5, aborted: 0, clientErrors: 3, serverErrors: 1, errorRate: 4 / 5,
   });
-  const { average, max } = snapshot.responseTimeMs;
-  assert.ok(Number.isFinite(average) && average > 0);
-  assert.ok(Number.isFinite(max) && max >= average);
+  const { routes } = snapshot;
+  assert.deepEqual(routes["/health"].requests, {
+    completed: 2, aborted: 0, clientErrors: 1, serverErrors: 0, errorRate: 1 / 2,
+  });
+  assert.deepEqual(routes["/tasks"].requests, {
+    completed: 1, aborted: 0, clientErrors: 0, serverErrors: 1, errorRate: 1,
+  });
+  assert.deepEqual(routes.unmatched.requests, {
+    completed: 2, aborted: 0, clientErrors: 2, serverErrors: 0, errorRate: 1,
+  });
+  assert.deepEqual(routes["/tasks/batch"], emptyTotals);
+  for (const path of ["/health?probe=1", "/missing?test=123", "/__proto__"]) {
+    assert.equal(Object.hasOwn(routes, path), false);
+  }
+  for (const { responseTimeMs: { average, max } } of [snapshot, routes["/health"], routes["/tasks"], routes.unmatched]) {
+    assert.ok(Number.isFinite(average) && average > 0);
+    assert.ok(Number.isFinite(max) && max >= average);
+  }
 });
 
 test("metrics count an interrupted request separately from completed responses", { timeout: 5000 }, async (t) => {
@@ -94,8 +118,22 @@ test("metrics count an interrupted request separately from completed responses",
   await closed;
 
   const snapshot = await (await fetch(url + "/metrics")).json();
-  assert.deepEqual(snapshot, {
-    requests: { completed: 0, aborted: 1, clientErrors: 0, serverErrors: 0, errorRate: 0 },
-    responseTimeMs: { average: 0, max: 0 },
-  });
+  const { routes, ...totals } = snapshot;
+  const expected = { ...emptyTotals, requests: { ...emptyTotals.requests, aborted: 1 } };
+  assert.deepEqual(totals, expected);
+  assert.deepEqual(routes["/tasks"], expected);
+  assert.deepEqual(routes.unmatched, emptyTotals);
+});
+
+test("route metrics are isolated to the server that handled the request", async (t) => {
+  const first = await start(t);
+  const second = await start(t);
+  const response = await fetch(first.url + "/health");
+  assert.equal(response.status, 200);
+  await response.text();
+
+  const firstSnapshot = await (await fetch(first.url + "/metrics")).json();
+  const secondSnapshot = await (await fetch(second.url + "/metrics")).json();
+  assert.equal(firstSnapshot.routes["/health"].requests.completed, 1);
+  assert.deepEqual(secondSnapshot.routes["/health"], emptyTotals);
 });
