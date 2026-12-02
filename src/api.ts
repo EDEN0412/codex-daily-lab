@@ -258,7 +258,7 @@ async function createTaskBatch(
 export function createApi(databasePath = ":memory:") {
   const database = openTaskDatabase(databasePath);
   const tasks = new TaskStore(database);
-  const metrics = createRequestMetrics();
+  const metrics = createRequestMetrics(Object.keys(openApiDocument.paths).filter((path) => path !== "/metrics"));
   const idempotency = new TaskIdempotency<Task>(database, "single");
   const importIdempotency = new TaskIdempotency<Task[]>(database, "import");
   const batchIdempotency = new TaskIdempotency<Task[]>(database, "batch");
@@ -271,7 +271,7 @@ export function createApi(databasePath = ":memory:") {
     response.setHeader("X-Request-ID", randomUUID());
     const path = request.url?.split("?", 1)[0];
     if (path !== "/metrics") {
-      metrics.observe(response);
+      metrics.observe(response, path);
     }
     if (path === "/health") {
       if (request.method === "GET") {
