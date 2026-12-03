@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createApi } from "../dist/api.js";
+import { createRequestMetrics } from "../dist/metrics.js";
 import { openApiDocument } from "../dist/openapi.js";
+
+const bucketLimits = [10, 50, 100, 250, 500, 1000, null];
 
 const emptyTotals = {
   requests: { completed: 0, aborted: 0, clientErrors: 0, serverErrors: 0, errorRate: 0 },
-  responseTimeMs: { average: 0, max: 0 },
+  responseTimeMs: {
+    average: 0,
+    max: 0,
+    buckets: bucketLimits.map((upperBoundMs) => ({ upperBoundMs, count: 0 })),
+  },
 };
 
 async function start(t, databasePath) {
@@ -95,9 +103,11 @@ test("metrics count completed requests by status and report response times", asy
   for (const path of ["/health?probe=1", "/missing?test=123", "/__proto__"]) {
     assert.equal(Object.hasOwn(routes, path), false);
   }
-  for (const { responseTimeMs: { average, max } } of [snapshot, routes["/health"], routes["/tasks"], routes.unmatched]) {
+  for (const totals of [snapshot, routes["/health"], routes["/tasks"], routes.unmatched]) {
+    const { average, max, buckets } = totals.responseTimeMs;
     assert.ok(Number.isFinite(average) && average > 0);
     assert.ok(Number.isFinite(max) && max >= average);
+    assert.equal(buckets.reduce((count, bucket) => count + bucket.count, 0), totals.requests.completed);
   }
 });
 
@@ -136,4 +146,39 @@ test("route metrics are isolated to the server that handled the request", async 
   const secondSnapshot = await (await fetch(second.url + "/metrics")).json();
   assert.equal(firstSnapshot.routes["/health"].requests.completed, 1);
   assert.deepEqual(secondSnapshot.routes["/health"], emptyTotals);
+});
+
+test("latency buckets count exact upper bounds, overflow, and only completed requests", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const metrics = createRequestMetrics(["/health"]);
+  const observations = [
+    { path: "/health", durationMs: 0 },
+    { path: "/health", durationMs: 10 },
+    { path: "/health", durationMs: 10.5 },
+    { path: "/health", durationMs: 50 },
+    { path: "/health", durationMs: 100 },
+    { path: "/health", durationMs: 250 },
+    { path: "/health", durationMs: 500 },
+    { path: "/health", durationMs: 1000 },
+    { path: "/missing", durationMs: 1000.5 },
+    { path: "/health", durationMs: 2000, aborted: true },
+  ];
+
+  for (const { path, durationMs, aborted } of observations) {
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: path === "/health" ? 200 : 404,
+      writableFinished: !aborted,
+    });
+    metrics.observe(response, path);
+    now += durationMs;
+    response.emit("close");
+  }
+
+  const snapshot = metrics.snapshot();
+  assert.deepEqual(snapshot.responseTimeMs.buckets.map(({ count }) => count), [2, 2, 1, 1, 1, 1, 1]);
+  assert.deepEqual(snapshot.routes["/health"].responseTimeMs.buckets.map(({ count }) => count), [2, 2, 1, 1, 1, 1, 0]);
+  assert.deepEqual(snapshot.routes.unmatched.responseTimeMs.buckets.map(({ count }) => count), [0, 0, 0, 0, 0, 0, 1]);
+  assert.equal(snapshot.responseTimeMs.max, 1000.5);
+  assert.equal(snapshot.requests.aborted, 1);
 });

@@ -204,11 +204,27 @@ export const openApiDocument = {
           },
           responseTimeMs: {
             type: "object",
-            description: "Time from receipt by the HTTP request handler to completion. Both values start at zero.",
-            required: ["average", "max"],
+            description: "Time from receipt by the HTTP request handler to completion. Average, maximum, and counts start at zero.",
+            required: ["average", "max", "buckets"],
             properties: {
               average: { type: "number", minimum: 0 },
               max: { type: "number", minimum: 0 },
+              buckets: {
+                type: "array",
+                description: "Non-cumulative counts, ordered by inclusive upper bound. Each completed response is counted once.",
+                items: {
+                  type: "object",
+                  required: ["upperBoundMs", "count"],
+                  properties: {
+                    upperBoundMs: {
+                      type: ["integer", "null"],
+                      minimum: 1,
+                      description: "Inclusive upper bound in milliseconds. Null represents the final open-ended bucket.",
+                    },
+                    count: { type: "integer", minimum: 0 },
+                  },
+                },
+              },
             },
           },
         },
