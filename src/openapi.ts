@@ -7,7 +7,7 @@ const createdHeaders = {
   ...requestIdHeaders,
   "Idempotency-Replayed": header("IdempotencyReplayed"),
 };
-const metricsHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
+const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
 const exportHeaders = {
   ...requestIdHeaders,
   "Content-Disposition": header("ExportDisposition"),
@@ -43,8 +43,26 @@ export const openApiDocument = {
     "/health": {
       get: {
         operationId: "getHealth",
-        summary: "Check API availability",
+        summary: "Check that the HTTP server responds",
         responses: { "200": jsonResponse("Service is running", "Health") },
+      },
+    },
+    "/ready": {
+      get: {
+        operationId: "getReadiness",
+        summary: "Check that the API can read the SQLite task table",
+        responses: {
+          "200": jsonResponse("Task storage is readable", "Ready", noStoreHeaders),
+          "503": jsonResponse("Task storage is unavailable", "Unavailable", noStoreHeaders),
+        },
+      },
+      head: {
+        operationId: "getReadinessHeaders",
+        summary: "Check task storage readiness without a response body",
+        responses: {
+          "200": { description: "Task storage is readable", headers: noStoreHeaders },
+          "503": { description: "Task storage is unavailable", headers: noStoreHeaders },
+        },
       },
     },
     "/tasks": {
@@ -139,12 +157,12 @@ export const openApiDocument = {
       get: {
         operationId: "getRequestMetrics",
         summary: "Read aggregate and per-route request metrics for this server instance",
-        responses: { "200": jsonResponse("In-memory metrics since server startup", "RequestMetrics", metricsHeaders) },
+        responses: { "200": jsonResponse("In-memory metrics since server startup", "RequestMetrics", noStoreHeaders) },
       },
       head: {
         operationId: "getMetricsHeaders",
         summary: "Get request metrics headers",
-        responses: { "200": { description: "Metrics headers without a response body", headers: metricsHeaders } },
+        responses: { "200": { description: "Metrics headers without a response body", headers: noStoreHeaders } },
       },
     },
     "/openapi.json": {
@@ -166,6 +184,16 @@ export const openApiDocument = {
         type: "object",
         required: ["status"],
         properties: { status: { type: "string", const: "ok" } },
+      },
+      Ready: {
+        type: "object",
+        required: ["status"],
+        properties: { status: { type: "string", const: "ready" } },
+      },
+      Unavailable: {
+        type: "object",
+        required: ["status"],
+        properties: { status: { type: "string", const: "unavailable" } },
       },
       RequestMetrics: {
         allOf: [

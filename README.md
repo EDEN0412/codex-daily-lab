@@ -18,7 +18,8 @@ API は `http://127.0.0.1:3000` で待ち受けます。ポートを変更する
 
 | メソッド | パス | 応答 |
 | --- | --- | --- |
-| GET | `/health` | `200` と `{"status":"ok"}` |
+| GET | `/health` | HTTPプロセスの稼働を確認し、`200` と `{"status":"ok"}` を返す |
+| GET / HEAD | `/ready` | SQLiteのタスクテーブルを読み取れれば `200`、読み取れなければ `503` |
 | GET | `/tasks` | `200` とタスクの一覧（初期状態は `{"tasks":[]}`） |
 | POST | `/tasks` | `201` と登録したタスクの `id`、`title` |
 
@@ -31,6 +32,11 @@ curl -X POST http://127.0.0.1:3000/tasks \
   -d '{"title":"CI の実行を確認する"}'
 curl http://127.0.0.1:3000/tasks
 ```
+
+`GET /ready` はSQLiteのタスクテーブルを最大1行だけ読み取り、成功時は `{"status":"ready"}`、
+失敗時は `503` と `{"status":"unavailable"}` を返します。空のテーブルも読み取れれば成功です。
+`HEAD /ready` も同じ判定を行い、本文を省略します。どちらも `Cache-Control: no-store` を返します。
+`/health` はHTTPの稼働確認に、`/ready` はタスクの読み取り可否の確認に使えます。
 
 ## SQLiteでデータを永続化
 
