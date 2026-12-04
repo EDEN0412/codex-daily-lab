@@ -45,6 +45,7 @@ test("OpenAPI document has valid local references and describes the available AP
 
   const expectedMethods = {
     "/health": ["get"],
+    "/ready": ["get", "head"],
     "/tasks": ["get", "post"],
     "/tasks/batch": ["post"],
     "/tasks/import": ["post"],
@@ -66,6 +67,8 @@ test("documented response codes, content types and headers match live HTTP respo
   const document = await (await request("/openapi.json")).json();
   const cases = [
     { path: "/health", status: 200 },
+    { path: "/ready", status: 200 },
+    { path: "/ready", method: "HEAD", status: 200 },
     { path: "/tasks", status: 200 },
     { path: "/tasks/export", status: 200 },
     { path: "/tasks/export", method: "HEAD", status: 200 },

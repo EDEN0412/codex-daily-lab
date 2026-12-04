@@ -282,6 +282,23 @@ export function createApi(databasePath = ":memory:") {
       return;
     }
 
+    if (path === "/ready") {
+      const headers = { "Cache-Control": "no-store" };
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        sendJson(response, 405, { error: "Method not allowed" }, { ...headers, Allow: "GET, HEAD" });
+        return;
+      }
+
+      try {
+        database.prepare("SELECT id, title_json FROM tasks LIMIT 1").get();
+      } catch {
+        sendJson(response, 503, { status: "unavailable" }, headers);
+        return;
+      }
+      sendJson(response, 200, { status: "ready" }, headers);
+      return;
+    }
+
     if (path === "/tasks/batch" || path === "/tasks/import") {
       if (request.method !== "POST") {
         sendJson(response, 405, { error: "Method not allowed" }, { Allow: "POST" });
