@@ -73,7 +73,19 @@ TASK_DB_PATH=data/tasks.sqlite npm run backup -- data/backups/tasks.sqlite
 コピー後に `PRAGMA integrity_check` を実行し、検証したファイルを保存します。
 保存先は新しいファイル名を指定してください。既存ファイルがある場合や、処理に失敗した場合は
 エラー終了します。バックアップにはタスクの内容も含まれるため、保存先は適切なアクセス権で管理してください。
-バックアップを確認・利用する際は、新しいDBファイルとして `TASK_DB_PATH` に指定して起動できます。
+### SQLiteのバックアップから復元
+
+バックアップを検証し、新しいDBファイルへ復元します。復元先には、どのプロセスからも使用されていない
+新しいファイル名を指定してください。タスクと冪等性キーのテーブルを確認し、必要なマイグレーションを
+コピーに適用してから公開します。既存ファイルやSQLiteの補助ファイルがある場合は停止します。
+
+```sh
+npm run restore -- data/backups/tasks.sqlite data/tasks-restored.sqlite
+TASK_DB_PATH=data/tasks-restored.sqlite npm start
+```
+
+起動後に `GET /ready` が `200` を返すことと、`GET /tasks` に期待するタスクがあることを確認できます。
+バックアップ時点で保存されていた冪等性キーは元の有効期限を引き継ぎます。
 
 ## タスクを一括登録
 
