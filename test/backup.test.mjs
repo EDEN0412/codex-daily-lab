@@ -13,6 +13,7 @@ import { createApi } from "../dist/api.js";
 import { openTaskDatabase, TaskStore } from "../dist/task-store.js";
 
 const run = promisify(execFile);
+const restoreEntryPoint = fileURLToPath(new URL("../dist/restore.js", import.meta.url));
 const entryPoint = fileURLToPath(new URL("../dist/backup.js", import.meta.url));
 
 async function setup(t) {
@@ -26,7 +27,11 @@ async function setup(t) {
       timeout: 10_000,
     },
   );
-  return { backup, directory, source, destination };
+  const restoredPath = join(directory, "restored.sqlite");
+  const restore = (args = [destination, restoredPath]) => run(process.execPath, [restoreEntryPoint, ...args], {
+    timeout: 10_000,
+  });
+  return { backup, restore, directory, source, destination, restoredPath };
 }
 
 async function start(path) {
@@ -44,8 +49,8 @@ async function start(path) {
   };
 }
 
-test("backup from a live API preserves tasks, schema version, and idempotency records", async (t) => {
-  const { backup, directory, source, destination } = await setup(t);
+test("backup and restore preserve tasks, schema version, and idempotency records", async (t) => {
+  const { backup, restore, directory, source, destination, restoredPath } = await setup(t);
   const api = await start(source);
   try {
     const task = { id: 1, title: "確認 📋" };
@@ -69,7 +74,11 @@ test("backup from a live API preserves tasks, schema version, and idempotency re
     assert.equal(newTaskResponse.status, 201);
     await newTaskResponse.json();
 
-    const restored = await start(destination);
+    assert.match((await restore()).stdout, /SQLite database restored/);
+    if (process.platform !== "win32") {
+      assert.equal((await stat(restoredPath)).mode & 0o777, 0o600);
+    }
+    const restored = await start(restoredPath);
     try {
       assert.deepEqual(await restored.list(), { tasks: [task] });
       const replay = await restored.post(task.title, "saved-key");
@@ -77,10 +86,19 @@ test("backup from a live API preserves tasks, schema version, and idempotency re
       assert.equal(replay.headers.get("idempotency-replayed"), "true");
       assert.deepEqual(await replay.json(), task);
       assert.deepEqual(await restored.list(), { tasks: [task] });
+      const created = await restored.post("Written to restored copy", "restored-key");
+      assert.equal(created.status, 201);
+      assert.deepEqual(await created.json(), { id: 2, title: "Written to restored copy" });
     } finally {
       await restored.close();
     }
     assert.equal((await api.list()).tasks.length, 2);
+    const unchangedBackup = new DatabaseSync(destination, { readOnly: true });
+    try {
+      assert.deepEqual(new TaskStore(unchangedBackup).values(), [task]);
+    } finally {
+      unchangedBackup.close();
+    }
     assert.equal((await readdir(directory)).some((name) => name.startsWith(".task-backup-")), false);
   } finally {
     await api.close();
@@ -144,4 +162,66 @@ test("invalid arguments or databases fail without publishing a partial backup", 
   await assert.rejects(backup());
   assert.equal(await readFile(source, "utf8"), "This file is not a database.");
   assert.deepEqual(await readdir(directory), ["tasks.sqlite"]);
+});
+
+test("restore upgrades an older snapshot without modifying the backup", async (t) => {
+  const { restore, destination, restoredPath } = await setup(t);
+  const backup = openTaskDatabase(destination);
+  try {
+    const original = new TaskStore(backup).create("Previous schema");
+    backup.exec("DROP INDEX task_idempotency_expires_at_idx");
+    backup.exec("PRAGMA user_version = 1");
+
+    await restore();
+    const restored = new DatabaseSync(restoredPath, { readOnly: true });
+    try {
+      assert.equal(restored.prepare("PRAGMA user_version").get().user_version, 2);
+      assert.equal(restored.prepare("PRAGMA journal_mode").get().journal_mode, "delete");
+      assert.deepEqual(new TaskStore(restored).values(), [original]);
+    } finally {
+      restored.close();
+    }
+    assert.equal(backup.prepare("PRAGMA user_version").get().user_version, 1);
+  } finally {
+    backup.close();
+  }
+});
+
+test("restore rejects unusable snapshots and existing destination files without leaving partial results", async (t) => {
+  const { restore, destination, directory, restoredPath } = await setup(t);
+  await assert.rejects(restore([]), /Usage/);
+  await assert.rejects(restore(), /ENOENT/);
+  await writeFile(destination, "Invalid SQLite content");
+  await assert.rejects(restore(), /not a database/i);
+
+  await rm(destination);
+  const unrelated = new DatabaseSync(destination);
+  try {
+    unrelated.exec("CREATE TABLE notes (text TEXT)");
+  } finally {
+    unrelated.close();
+  }
+  await assert.rejects(restore(), /no such table: tasks/);
+  await rm(destination);
+
+  const backup = openTaskDatabase(destination);
+  try {
+    backup.exec("PRAGMA user_version = 999");
+    await assert.rejects(restore(), /newer than supported/);
+    backup.exec("PRAGMA user_version = 2");
+  } finally {
+    backup.close();
+  }
+  assert.deepEqual(await readdir(directory), ["snapshot.sqlite"]);
+
+  await writeFile(restoredPath, "existing database name");
+  await assert.rejects(restore(), /EEXIST/);
+  assert.equal(await readFile(restoredPath, "utf8"), "existing database name");
+  await rm(restoredPath);
+
+  const journal = restoredPath + "-journal";
+  await writeFile(journal, "existing journal");
+  await assert.rejects(restore(), /existing SQLite sidecar/);
+  assert.equal(await readFile(journal, "utf8"), "existing journal");
+  assert.deepEqual((await readdir(directory)).sort(), ["restored.sqlite-journal", "snapshot.sqlite"]);
 });
