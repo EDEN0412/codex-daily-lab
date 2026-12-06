@@ -70,6 +70,8 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/ready", status: 200 },
     { path: "/ready", method: "HEAD", status: 200 },
     { path: "/tasks", status: 200 },
+    { path: "/tasks", query: "?limit=1", status: 200 },
+    { path: "/tasks", query: "?limit=0", status: 400 },
     { path: "/tasks/export", status: 200 },
     { path: "/tasks/export", method: "HEAD", status: 200 },
     { path: "/metrics", status: 200 },
@@ -84,12 +86,12 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks/import", method: "POST", body: "invalid", type: "text/plain", status: 415 },
     { path: "/tasks", method: "POST", body: "x".repeat(4097), status: 413 },
   ];
-  for (const { path, method = "GET", body, type = "application/json", status, key } of cases) {
+  for (const { path, query = "", method = "GET", body, type = "application/json", status, key } of cases) {
     const headers = { "Content-Type": type };
     if (key) {
       headers["Idempotency-Key"] = key;
     }
-    const actual = await request(path, { method, headers, body });
+    const actual = await request(path + query, { method, headers, body });
     assert.equal(actual.status, status, `${method} ${path}`);
     const documented = resolve(document, document.paths[path][method.toLowerCase()].responses[status]);
     for (const [name, ref] of Object.entries(documented.headers)) {

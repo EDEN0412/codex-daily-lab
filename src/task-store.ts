@@ -35,6 +35,16 @@ export class TaskStore {
     return (rows as unknown as TaskRow[]).map(toTask);
   }
 
+  page(after: number, limit: number): { tasks: Task[]; nextAfter: number | null } {
+    const rows = this.database.prepare(
+      "SELECT id, title_json FROM tasks WHERE id > ? ORDER BY id LIMIT ?",
+    ).all(after, limit + 1) as unknown as TaskRow[];
+    return {
+      tasks: rows.slice(0, limit).map(toTask),
+      nextAfter: rows.length > limit ? rows[limit - 1].id : null,
+    };
+  }
+
   create(title: string): Task {
     return this.createBatch([title])[0];
   }
