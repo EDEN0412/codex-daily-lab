@@ -68,9 +68,25 @@ export const openApiDocument = {
     "/tasks": {
       get: {
         operationId: "listTasks",
-        summary: "List all tasks in ascending ID order",
+        summary: "List tasks in ascending ID order",
+        description: "Provide limit or after to request a page. With neither parameter, the response contains all tasks and no cursor.",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
+            schema: { type: "integer", minimum: 1, maximum: 100 },
+          },
+          {
+            name: "after",
+            in: "query",
+            description: "Exclusive task ID cursor in decimal digits. Use nextAfter from the previous page, or 0 to start.",
+            schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+          },
+        ],
         responses: {
-          "200": jsonResponse("Task list", "TaskList"),
+          "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult"),
+          "400": response("InvalidPagination"),
           "500": response("InternalError"),
         },
       },
@@ -277,6 +293,28 @@ export const openApiDocument = {
         required: ["tasks"],
         properties: { tasks: { type: "array", items: schema("Task") } },
       },
+      TaskListResult: {
+        oneOf: [
+          { allOf: [schema("TaskList"), { not: { required: ["nextAfter"] } }] },
+          schema("TaskPage"),
+        ],
+      },
+      TaskPage: {
+        allOf: [
+          schema("TaskList"),
+          {
+            type: "object",
+            required: ["nextAfter"],
+            properties: {
+              nextAfter: {
+                type: ["integer", "null"],
+                minimum: 1,
+                description: "Pass this ID as after to continue. Null indicates the last page.",
+              },
+            },
+          },
+        ],
+      },
       TaskBatchInput: {
         type: "object",
         required: ["tasks"],
@@ -323,6 +361,7 @@ export const openApiDocument = {
       },
     },
     responses: {
+      InvalidPagination: jsonResponse("Malformed, duplicate, or out-of-range pagination parameters", "ErrorResponse"),
       InvalidInput: jsonResponse("Invalid body, task, or idempotency key", "ErrorResponse"),
       IdempotencyConflict: jsonResponse("The key was already used with a different payload", "ErrorResponse"),
       BodyTooLarge: jsonResponse("Request body exceeds the byte limit", "ErrorResponse"),

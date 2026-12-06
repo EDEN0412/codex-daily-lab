@@ -146,3 +146,70 @@ test("unsupported methods return 405 and describe the allowed methods", async ()
     assert.deepEqual(await response.json(), { error: "Method not allowed" });
   }
 });
+
+test("task pagination returns ascending pages and keeps the unpaginated response", async () => {
+  const tasks = Array.from({ length: 5 }, (_, index) => ({
+    id: index + 1, title: `Task ${index + 1}`,
+  }));
+  const seed = await fetch(baseUrl + "/tasks/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tasks: tasks.map(({ title }) => ({ title })) }),
+  });
+  assert.equal(seed.status, 201);
+  await seed.json();
+
+  const list = async (query) => {
+    const response = await fetch(baseUrl + "/tasks" + query);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const first = await list("?limit=2");
+  assert.deepEqual(first, { tasks: tasks.slice(0, 2), nextAfter: 2 });
+  const second = await list(`?limit=2&after=${first.nextAfter}`);
+  assert.deepEqual(second, { tasks: tasks.slice(2, 4), nextAfter: 4 });
+  assert.deepEqual(await list(`?limit=2&after=${second.nextAfter}`), {
+    tasks: tasks.slice(4), nextAfter: null,
+  });
+  assert.deepEqual(await list("?after=3&limit=2"), { tasks: tasks.slice(3), nextAfter: null });
+  assert.deepEqual(await list("?after=9007199254740991"), { tasks: [], nextAfter: null });
+  assert.deepEqual(await list("?ignored=1"), { tasks });
+});
+
+test("after alone uses a 50-task page and limit permits at most 100", async () => {
+  for (let batch = 0; batch < 2; batch++) {
+    const response = await fetch(baseUrl + "/tasks/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tasks: Array.from({ length: 50 }, () => ({ title: "Task" })) }),
+    });
+    assert.equal(response.status, 201);
+    await response.json();
+  }
+
+  const byCursor = await fetch(baseUrl + "/tasks?after=0");
+  assert.equal(byCursor.status, 200);
+  const first = await byCursor.json();
+  assert.equal(first.tasks.length, 50);
+  assert.equal(first.nextAfter, 50);
+
+  const maxLimit = await fetch(baseUrl + "/tasks?limit=100");
+  assert.equal(maxLimit.status, 200);
+  const page = await maxLimit.json();
+  assert.equal(page.tasks.length, 100);
+  assert.equal(page.nextAfter, null);
+});
+
+test("invalid and duplicate pagination parameters return 400", async () => {
+  const invalid = {
+    limit: ["0", "101", "-1", "1.5", "1e1", "", "01", "1%0A", "1&limit=1"],
+    after: ["-1", "1.5", "1e2", "", "+1", "9007199254740992", "2&after=3"],
+  };
+  for (const [name, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      const response = await fetch(`${baseUrl}/tasks?${name}=${value}`);
+      assert.equal(response.status, 400, `${name}=${value}`);
+      assert.match((await response.json()).error, new RegExp(`^${name} must`));
+    }
+  }
+});

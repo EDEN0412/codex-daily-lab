@@ -56,6 +56,33 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
+function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
+  const target = request.url ?? "";
+  const queryOffset = target.indexOf("?");
+  const query = new URLSearchParams(queryOffset === -1 ? "" : target.slice(queryOffset + 1));
+  const limits = query.getAll("limit");
+  const cursors = query.getAll("after");
+  if (limits.length === 0 && cursors.length === 0) {
+    sendJson(response, 200, { tasks: tasks.values() });
+    return;
+  }
+
+  const limitText = limits[0] ?? "50";
+  const cursorText = cursors[0] ?? "0";
+  const limit = Number(limitText);
+  const after = Number(cursorText);
+  if (limits.length > 1 || !/^[1-9]\d{0,2}$/.test(limitText) || limit > 100) {
+    sendJson(response, 400, { error: "limit must be a single integer from 1 to 100" });
+    return;
+  }
+  if (cursors.length > 1 || !/^(0|[1-9]\d*)$/.test(cursorText) || !Number.isSafeInteger(after)) {
+    sendJson(response, 400, { error: "after must be a single non-negative safe integer" });
+    return;
+  }
+
+  sendJson(response, 200, tasks.page(after, limit));
+}
+
 function acceptsJson(
   request: IncomingMessage,
   response: ServerResponse,
@@ -343,7 +370,7 @@ export function createApi(databasePath = ":memory:") {
 
     if (path === "/tasks") {
       if (request.method === "GET") {
-        sendJson(response, 200, { tasks: tasks.values() });
+        listTasks(request, response, tasks);
       } else if (request.method === "POST") {
         void createTask(request, response, tasks, idempotency).catch(() => {
           if (!response.destroyed && !response.headersSent) {

@@ -87,6 +87,20 @@ TASK_DB_PATH=data/tasks-restored.sqlite npm start
 起動後に `GET /ready` が `200` を返すことと、`GET /tasks` に期待するタスクがあることを確認できます。
 バックアップ時点で保存されていた冪等性キーは元の有効期限を引き継ぎます。
 
+## タスク一覧をページ単位で取得
+
+`GET /tasks?limit=20` でIDの昇順に最大20件取得できます。応答の `nextAfter` が数値の場合は、
+次のリクエストの `after` に渡してください。最後のページでは `nextAfter` は `null` になります。
+
+```sh
+curl 'http://127.0.0.1:3000/tasks?limit=20'
+curl 'http://127.0.0.1:3000/tasks?limit=20&after=20'
+```
+
+`limit` は1〜100、`after` は最後に取得したIDです。`after` だけなら最大50件を返します。
+値が範囲外・不正・重複の場合は `400` を返します。両方省略した場合は従来どおり全件を返します。
+ページは取得時点のデータを読み取るため、ページ間で新規登録されたタスクが後続ページに含まれる場合があります。
+
 ## タスクを一括登録
 
 `POST /tasks/batch` に `Content-Type: application/json` を指定し、`{"tasks":[{"title":"…"}]}` を送ります。
