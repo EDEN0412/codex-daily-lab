@@ -6,6 +6,9 @@ export interface Task {
   title: string;
 }
 
+const exportBatchSize = 100;
+const minimumSqliteId = -(2n ** 63n);
+
 interface TaskRow {
   id: number;
   title_json: string;
@@ -43,6 +46,33 @@ export class TaskStore {
       tasks: rows.slice(0, limit).map(toTask),
       nextAfter: rows.length > limit ? rows[limit - 1].id : null,
     };
+  }
+
+  exportSnapshot(): Iterable<Task> {
+    const page = this.database.prepare(
+      "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id LIMIT ?",
+    );
+    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
+    if (!latest) {
+      return [];
+    }
+
+    // This store only appends tasks with AUTOINCREMENT IDs. Capture the last ID
+    // before streaming so writes can proceed without a long-lived read cursor.
+    const lastId = BigInt(latest.id as number);
+    return (function* (): Generator<Task> {
+      let firstId = minimumSqliteId;
+      while (firstId <= lastId) {
+        const rows = page.all(firstId, lastId, exportBatchSize) as unknown as TaskRow[];
+        if (rows.length === 0) {
+          return;
+        }
+        for (const row of rows) {
+          yield toTask(row);
+        }
+        firstId = BigInt(rows[rows.length - 1].id) + 1n;
+      }
+    })();
   }
 
   create(title: string): Task {

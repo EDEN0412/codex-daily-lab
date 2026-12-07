@@ -14,18 +14,19 @@ const maxBodyBytes = 4096;
 const maxBatchBodyBytes = 32 * 1024;
 const maxBatchItems = 50;
 
-function* taskExportLines(tasks: readonly Task[]): Generator<string> {
+function* taskExportLines(tasks: Iterable<Task>): Generator<string> {
   for (const task of tasks) {
     yield JSON.stringify(task) + "\n";
   }
 }
 
-function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: Iterable<Task>): void {
+function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
     return;
   }
 
+  const snapshot = tasks.exportSnapshot();
   response.writeHead(200, {
     "Content-Type": "application/x-ndjson; charset=utf-8",
     "Content-Disposition": 'attachment; filename="tasks.ndjson"',
@@ -36,8 +37,7 @@ function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: 
     return;
   }
 
-  // Snapshot the list before streaming so later requests cannot change this export.
-  const lines = Readable.from(taskExportLines([...tasks]), { objectMode: false });
+  const lines = Readable.from(taskExportLines(snapshot), { objectMode: false, highWaterMark: 16 * 1024 });
   pipeline(lines, response, () => {
     // Pipeline closes the streams on errors, including client disconnects.
   });
@@ -364,7 +364,7 @@ export function createApi(databasePath = ":memory:") {
     }
 
     if (path === "/tasks/export") {
-      exportTasks(request, response, tasks.values());
+      exportTasks(request, response, tasks);
       return;
     }
 

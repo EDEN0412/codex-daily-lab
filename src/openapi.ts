@@ -148,7 +148,7 @@ export const openApiDocument = {
         summary: "Download all tasks as NDJSON",
         responses: {
           "200": {
-            description: "UTF-8 NDJSON in ascending ID order, with one JSON task per line. May be empty.",
+            description: "UTF-8 NDJSON streamed in ascending ID order, one task per line. Tasks inserted after the export starts are excluded. May be empty.",
             headers: exportHeaders,
             content: {
               "application/x-ndjson": {
