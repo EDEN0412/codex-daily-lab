@@ -5,6 +5,7 @@ import { TaskIdempotency } from "./idempotency.js";
 import { randomUUID } from "node:crypto";
 import { pipeline, Readable } from "node:stream";
 import { createServer } from "node:http";
+import { createGzip } from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { openTaskDatabase, TaskStore } from "./task-store.js";
@@ -20,13 +21,44 @@ function* taskExportLines(tasks: Iterable<Task>): Generator<string> {
   }
 }
 
+function exportEncoding(acceptEncoding: string | undefined): "gzip" | "identity" | undefined {
+  const weights = new Map<string, number>();
+  for (const entry of (acceptEncoding ?? "").split(",")) {
+    const match = /^(gzip|identity|\*)(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(entry.trim());
+    if (match) {
+      const coding = match[1].toLowerCase();
+      const weight = Number(match[2] ?? "1");
+      weights.set(coding, Math.min(weights.get(coding) ?? 1, weight));
+    }
+  }
+
+  const wildcard = weights.get("*");
+  const gzip = weights.get("gzip") ?? wildcard ?? 0;
+  const explicitIdentity = weights.get("identity");
+  if (gzip > 0 && gzip >= (explicitIdentity ?? 0)) {
+    return "gzip";
+  }
+  return (explicitIdentity ?? (wildcard === 0 ? 0 : 1)) > 0 ? "identity" : undefined;
+}
+
 function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
     return;
   }
 
+  response.setHeader("Vary", "Accept-Encoding");
+  const encoding = exportEncoding(request.headers["accept-encoding"]);
+  if (!encoding) {
+    response.writeHead(406);
+    response.end();
+    return;
+  }
+
   const snapshot = tasks.exportSnapshot();
+  if (encoding === "gzip") {
+    response.setHeader("Content-Encoding", "gzip");
+  }
   response.writeHead(200, {
     "Content-Type": "application/x-ndjson; charset=utf-8",
     "Content-Disposition": 'attachment; filename="tasks.ndjson"',
@@ -38,7 +70,8 @@ function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: 
   }
 
   const lines = Readable.from(taskExportLines(snapshot), { objectMode: false, highWaterMark: 16 * 1024 });
-  pipeline(lines, response, () => {
+  const streams = encoding === "gzip" ? [lines, createGzip(), response] : [lines, response];
+  pipeline(streams, () => {
     // Pipeline closes the streams on errors, including client disconnects.
   });
 }

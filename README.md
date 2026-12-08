@@ -147,11 +147,20 @@ curl -X POST http://127.0.0.1:3000/tasks \
 
 `GET /tasks/export` は、リクエスト開始時点の最大IDを上限に、タスクを ID 昇順で `tasks.ndjson` として出力します。
 SQLiteから最大100件ずつ読み取って送信します。送信中に登録されたタスクは次回のエクスポートに含まれます。
-1 行につき 1 件の JSON で、各行の末尾は改行です。タスクがない場合は空ファイルを返します。
+1 行につき 1 件の JSON で、各行の末尾は改行です。タスクがない場合は空のNDJSONを返します。
 `HEAD /tasks/export` ではダウンロード用のヘッダーを確認できます。
 
 ```sh
 curl -f -o tasks.ndjson http://127.0.0.1:3000/tasks/export
+```
+
+`Accept-Encoding: gzip` を指定すると、NDJSONをストリーミング圧縮します。
+`HEAD` でも同じ圧縮方式を選び、ヘッダーだけを返します。圧縮を指定しないクライアントには
+通常のNDJSONを返し、gzipと非圧縮の両方を拒否する指定には `406` を返します。
+
+```sh
+# 転送時はgzip圧縮し、展開したNDJSONを保存
+curl --compressed -f -o tasks.ndjson http://127.0.0.1:3000/tasks/export
 ```
 
 ## NDJSONファイルを取り込む
