@@ -11,6 +11,8 @@ const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore")
 const exportHeaders = {
   ...requestIdHeaders,
   "Content-Disposition": header("ExportDisposition"),
+  "Content-Encoding": header("ExportEncoding"),
+  Vary: header("ExportVary"),
   "Cache-Control": header("NoStore"),
 };
 
@@ -30,6 +32,7 @@ const creationErrors = {
   "500": response("InternalError"),
   "503": response("IdempotencyCapacity"),
 };
+const exportEncodingParameter = { $ref: "#/components/parameters/ExportAcceptEncoding" };
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
 export const openApiDocument = {
@@ -146,6 +149,7 @@ export const openApiDocument = {
       get: {
         operationId: "exportTasks",
         summary: "Download all tasks as NDJSON",
+        parameters: [exportEncodingParameter],
         responses: {
           "200": {
             description: "UTF-8 NDJSON streamed in ascending ID order, one task per line. Tasks inserted after the export starts are excluded. May be empty.",
@@ -157,14 +161,17 @@ export const openApiDocument = {
               },
             },
           },
+          "406": response("ExportEncodingUnavailable"),
           "500": response("InternalError"),
         },
       },
       head: {
         operationId: "getExportHeaders",
         summary: "Get NDJSON download headers",
+        parameters: [exportEncodingParameter],
         responses: {
           "200": { description: "Download headers without a response body", headers: exportHeaders },
+          "406": response("ExportEncodingUnavailable"),
           "500": { description: "Internal error without a response body", headers: requestIdHeaders },
         },
       },
@@ -331,6 +338,12 @@ export const openApiDocument = {
       OpenApiDocument: { type: "object", required: ["openapi", "info", "paths"] },
     },
     parameters: {
+      ExportAcceptEncoding: {
+        name: "Accept-Encoding",
+        in: "header",
+        description: "Supports gzip and identity, with optional quality weights. Defaults to identity when omitted.",
+        schema: { type: "string" },
+      },
       IdempotencyKey: {
         name: "Idempotency-Key",
         in: "header",
@@ -349,6 +362,15 @@ export const openApiDocument = {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
       },
+      ExportEncoding: {
+        description: "Present when the NDJSON response uses gzip compression.",
+        schema: { type: "string", enum: ["gzip"] },
+      },
+      ExportVary: {
+        description: "The response can vary with the requested content coding.",
+        required: true,
+        schema: { type: "string", const: "Accept-Encoding" },
+      },
       ExportDisposition: {
         description: "Suggested download file name",
         required: true,
@@ -361,6 +383,10 @@ export const openApiDocument = {
       },
     },
     responses: {
+      ExportEncodingUnavailable: {
+        description: "The client accepts neither gzip nor an uncompressed response.",
+        headers: { ...requestIdHeaders, Vary: header("ExportVary") },
+      },
       InvalidPagination: jsonResponse("Malformed, duplicate, or out-of-range pagination parameters", "ErrorResponse"),
       InvalidInput: jsonResponse("Invalid body, task, or idempotency key", "ErrorResponse"),
       IdempotencyConflict: jsonResponse("The key was already used with a different payload", "ErrorResponse"),

@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { createApi } from "../dist/api.js";
 import { openTaskDatabase, TaskStore } from "../dist/task-store.js";
+
+async function rawExport(url, acceptEncoding, method = "GET") {
+  const headers = acceptEncoding === undefined ? {} : { "Accept-Encoding": acceptEncoding };
+  const client = request(url + "/tasks/export", { headers, method });
+  const pending = once(client, "response");
+  client.end();
+  const [response] = await pending;
+  const chunks = [];
+  for await (const chunk of response) {
+    chunks.push(chunk);
+  }
+  return { status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) };
+}
 
 test("an NDJSON download emits all rows across database batches in ID order", async (t) => {
   const server = createApi().listen(0, "127.0.0.1");
@@ -24,9 +40,18 @@ test("an NDJSON download emits all rows across database batches in ID order", as
     expected.push(...(await created.json()).tasks);
   }
 
-  const exported = await fetch(url + "/tasks/export");
-  assert.equal(exported.status, 200);
-  const lines = (await exported.text()).split("\n");
+  const plain = await rawExport(url);
+  const gzip = await rawExport(url, "gzip");
+  assert.equal(plain.status, 200);
+  assert.equal(gzip.status, 200);
+  assert.equal(plain.headers["content-encoding"], undefined);
+  assert.equal(gzip.headers["content-encoding"], "gzip");
+  assert.equal(gzip.headers["content-disposition"], plain.headers["content-disposition"]);
+  assert.equal(gzip.headers.vary, "Accept-Encoding");
+  assert.deepEqual(gunzipSync(gzip.body), plain.body);
+  assert.ok(gzip.body.length < plain.body.length);
+
+  const lines = plain.body.toString("utf8").split("\n");
   assert.equal(lines.pop(), "");
   assert.equal(expected.length, 225);
   assert.deepEqual(lines.map((line) => JSON.parse(line)), expected);
@@ -54,4 +79,33 @@ test("an active export holds no read lock between batches and excludes later ins
   const late = writer.create("Added during export");
   assert.deepEqual(Array.from({ [Symbol.iterator]: () => active }), original.slice(1));
   assert.deepEqual([...reader.exportSnapshot()], [...original, late]);
+});
+
+test("export negotiates weights and wildcard for GET and HEAD, including an empty dataset", async (t) => {
+  const server = createApi().listen(0, "127.0.0.1");
+  t.after(() => server[Symbol.asyncDispose]());
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cases = [
+    ["", 200, undefined],
+    ["br", 200, undefined],
+    ["GZIP;q=0.3", 200, "gzip"],
+    ["gzip;q=0.2, identity;q=1", 200, undefined],
+    ["gzip;q=0, *;q=1", 200, undefined],
+    ["br, *;q=0.7", 200, "gzip"],
+    ["gzip;q=0, identity;q=0", 406, undefined],
+    ["*;q=0, gzip;q=0.8", 200, "gzip"],
+    ["*;q=0, identity;q=1", 200, undefined],
+    ["*;q=0", 406, undefined],
+  ];
+  for (const [acceptEncoding, status, encoding] of cases) {
+    for (const method of ["GET", "HEAD"]) {
+      const result = await rawExport(url, acceptEncoding, method);
+      assert.equal(result.status, status, `${method}: ${acceptEncoding}`);
+      assert.equal(result.headers.vary, "Accept-Encoding");
+      assert.equal(result.headers["content-encoding"], encoding);
+      const decoded = method === "GET" && encoding === "gzip" ? gunzipSync(result.body) : result.body;
+      assert.equal(decoded.length, 0);
+    }
+  }
 });

@@ -74,6 +74,7 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks", query: "?limit=0", status: 400 },
     { path: "/tasks/export", status: 200 },
     { path: "/tasks/export", method: "HEAD", status: 200 },
+    { path: "/tasks/export", status: 406, acceptEncoding: "*;q=0" },
     { path: "/metrics", status: 200 },
     { path: "/metrics", method: "HEAD", status: 200 },
     { path: "/openapi.json", method: "HEAD", status: 200 },
@@ -86,10 +87,13 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks/import", method: "POST", body: "invalid", type: "text/plain", status: 415 },
     { path: "/tasks", method: "POST", body: "x".repeat(4097), status: 413 },
   ];
-  for (const { path, query = "", method = "GET", body, type = "application/json", status, key } of cases) {
+  for (const { path, query = "", method = "GET", body, type = "application/json", status, key, acceptEncoding } of cases) {
     const headers = { "Content-Type": type };
     if (key) {
       headers["Idempotency-Key"] = key;
+    }
+    if (acceptEncoding) {
+      headers["Accept-Encoding"] = acceptEncoding;
     }
     const actual = await request(path + query, { method, headers, body });
     assert.equal(actual.status, status, `${method} ${path}`);
