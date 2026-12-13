@@ -80,12 +80,7 @@ export const openApiDocument = {
             description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
             schema: { type: "integer", minimum: 1, maximum: 100 },
           },
-          {
-            name: "after",
-            in: "query",
-            description: "Exclusive task ID cursor in decimal digits. Use nextAfter from the previous page, or 0 to start.",
-            schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-          },
+          { $ref: "#/components/parameters/TaskAfter" },
         ],
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult"),
@@ -148,8 +143,8 @@ export const openApiDocument = {
     "/tasks/export": {
       get: {
         operationId: "exportTasks",
-        summary: "Download all tasks as NDJSON",
-        parameters: [exportEncodingParameter],
+        summary: "Download tasks as NDJSON, optionally starting after a task ID",
+        parameters: [exportEncodingParameter, { $ref: "#/components/parameters/TaskAfter" }],
         responses: {
           "200": {
             description: "UTF-8 NDJSON streamed in ascending ID order, one task per line. Tasks inserted after the export starts are excluded. May be empty.",
@@ -161,6 +156,7 @@ export const openApiDocument = {
               },
             },
           },
+          "400": response("InvalidPagination"),
           "406": response("ExportEncodingUnavailable"),
           "500": response("InternalError"),
         },
@@ -168,9 +164,10 @@ export const openApiDocument = {
       head: {
         operationId: "getExportHeaders",
         summary: "Get NDJSON download headers",
-        parameters: [exportEncodingParameter],
+        parameters: [exportEncodingParameter, { $ref: "#/components/parameters/TaskAfter" }],
         responses: {
           "200": { description: "Download headers without a response body", headers: exportHeaders },
+          "400": { description: "Invalid task ID cursor without a response body", headers: requestIdHeaders },
           "406": response("ExportEncodingUnavailable"),
           "500": { description: "Internal error without a response body", headers: requestIdHeaders },
         },
@@ -338,6 +335,12 @@ export const openApiDocument = {
       OpenApiDocument: { type: "object", required: ["openapi", "info", "paths"] },
     },
     parameters: {
+      TaskAfter: {
+        name: "after",
+        in: "query",
+        description: "Exclusive task ID cursor in decimal digits. Use nextAfter when paging, or the last complete record ID when resuming an export.",
+        schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      },
       ExportAcceptEncoding: {
         name: "Accept-Encoding",
         in: "header",

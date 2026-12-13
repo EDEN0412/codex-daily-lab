@@ -163,6 +163,16 @@ curl -f -o tasks.ndjson http://127.0.0.1:3000/tasks/export
 curl --compressed -f -o tasks.ndjson http://127.0.0.1:3000/tasks/export
 ```
 
+通信が途中で切れた場合、最後に完全に取得した行のタスクIDを `after` に指定すると、その次から取得できます。
+途中で切れた行は破棄してください。たとえば、最後に取得したIDが100なら次のように再開します。
+
+```sh
+curl --compressed -f 'http://127.0.0.1:3000/tasks/export?after=100' -o tasks-part2.ndjson
+```
+
+`after` は0以上の安全な整数を1つ指定します。不正な値は `400` を返し、続きがなければ空のNDJSONを返します。
+再開時にはそのリクエスト時点の最大IDを採用するため、前回の開始後に登録されたタスクも含まれる場合があります。
+
 ## NDJSONファイルを取り込む
 
 `POST /tasks/import` に `application/x-ndjson` のファイルを送ると、各行のタイトルを検証し、

@@ -41,6 +41,23 @@ function exportEncoding(acceptEncoding: string | undefined): "gzip" | "identity"
   return (explicitIdentity ?? (wildcard === 0 ? 0 : 1)) > 0 ? "identity" : undefined;
 }
 
+const invalidAfter = "after must be a single non-negative safe integer";
+
+function queryParameters(request: IncomingMessage): URLSearchParams {
+  const target = request.url ?? "";
+  const queryOffset = target.indexOf("?");
+  return new URLSearchParams(queryOffset === -1 ? "" : target.slice(queryOffset + 1));
+}
+
+function parseAfter(cursors: string[]): number | undefined {
+  const text = cursors[0] ?? "0";
+  const after = Number(text);
+  if (cursors.length > 1 || !/^(0|[1-9]\d*)$/.test(text) || !Number.isSafeInteger(after)) {
+    return undefined;
+  }
+  return after;
+}
+
 function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
@@ -55,7 +72,14 @@ function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: 
     return;
   }
 
-  const snapshot = tasks.exportSnapshot();
+  const cursors = queryParameters(request).getAll("after");
+  const after = parseAfter(cursors);
+  if (after === undefined) {
+    sendJson(response, 400, { error: invalidAfter });
+    return;
+  }
+
+  const snapshot = tasks.exportSnapshot(cursors.length ? after : undefined);
   if (encoding === "gzip") {
     response.setHeader("Content-Encoding", "gzip");
   }
@@ -90,9 +114,7 @@ function sendJson(
 }
 
 function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
-  const target = request.url ?? "";
-  const queryOffset = target.indexOf("?");
-  const query = new URLSearchParams(queryOffset === -1 ? "" : target.slice(queryOffset + 1));
+  const query = queryParameters(request);
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   if (limits.length === 0 && cursors.length === 0) {
@@ -101,15 +123,14 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   }
 
   const limitText = limits[0] ?? "50";
-  const cursorText = cursors[0] ?? "0";
   const limit = Number(limitText);
-  const after = Number(cursorText);
   if (limits.length > 1 || !/^[1-9]\d{0,2}$/.test(limitText) || limit > 100) {
     sendJson(response, 400, { error: "limit must be a single integer from 1 to 100" });
     return;
   }
-  if (cursors.length > 1 || !/^(0|[1-9]\d*)$/.test(cursorText) || !Number.isSafeInteger(after)) {
-    sendJson(response, 400, { error: "after must be a single non-negative safe integer" });
+  const after = parseAfter(cursors);
+  if (after === undefined) {
+    sendJson(response, 400, { error: invalidAfter });
     return;
   }
 
