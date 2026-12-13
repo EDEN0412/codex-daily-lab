@@ -48,7 +48,7 @@ export class TaskStore {
     };
   }
 
-  exportSnapshot(): Iterable<Task> {
+  exportSnapshot(after?: number): Iterable<Task> {
     const page = this.database.prepare(
       "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id LIMIT ?",
     );
@@ -61,7 +61,7 @@ export class TaskStore {
     // before streaming so writes can proceed without a long-lived read cursor.
     const lastId = BigInt(latest.id as number);
     return (function* (): Generator<Task> {
-      let firstId = minimumSqliteId;
+      let firstId = after === undefined ? minimumSqliteId : BigInt(after) + 1n;
       while (firstId <= lastId) {
         const rows = page.all(firstId, lastId, exportBatchSize) as unknown as TaskRow[];
         if (rows.length === 0) {

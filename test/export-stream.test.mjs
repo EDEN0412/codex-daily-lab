@@ -10,9 +10,9 @@ import { gunzipSync } from "node:zlib";
 import { createApi } from "../dist/api.js";
 import { openTaskDatabase, TaskStore } from "../dist/task-store.js";
 
-async function rawExport(url, acceptEncoding, method = "GET") {
+async function rawExport(url, acceptEncoding, method = "GET", query = "") {
   const headers = acceptEncoding === undefined ? {} : { "Accept-Encoding": acceptEncoding };
-  const client = request(url + "/tasks/export", { headers, method });
+  const client = request(url + "/tasks/export" + query, { headers, method });
   const pending = once(client, "response");
   client.end();
   const [response] = await pending;
@@ -55,6 +55,20 @@ test("an NDJSON download emits all rows across database batches in ID order", as
   assert.equal(lines.pop(), "");
   assert.equal(expected.length, 225);
   assert.deepEqual(lines.map((line) => JSON.parse(line)), expected);
+
+  const resumed = await rawExport(url, "gzip", "GET", "?after=100");
+  assert.equal(resumed.status, 200);
+  const resumedLines = gunzipSync(resumed.body).toString("utf8").trimEnd().split("\n");
+  assert.deepEqual(resumedLines.map((line) => JSON.parse(line)), expected.slice(100));
+  assert.deepEqual((await rawExport(url, undefined, "GET", "?after=0")).body, plain.body);
+
+  const finished = await rawExport(url, undefined, "GET", "?after=9007199254740991");
+  assert.equal(finished.status, 200);
+  assert.equal(finished.body.length, 0);
+  const head = await rawExport(url, "gzip", "HEAD", "?after=100");
+  assert.equal(head.status, 200);
+  assert.equal(head.headers["content-encoding"], "gzip");
+  assert.equal(head.body.length, 0);
 });
 
 test("an active export holds no read lock between batches and excludes later inserts", async (t) => {
@@ -108,4 +122,21 @@ test("export negotiates weights and wildcard for GET and HEAD, including an empt
       assert.equal(decoded.length, 0);
     }
   }
+});
+
+test("export rejects invalid and duplicate cursors on GET and HEAD", async (t) => {
+  const server = createApi().listen(0, "127.0.0.1");
+  t.after(() => server[Symbol.asyncDispose]());
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  for (const value of ["", "-1", "1.5", "02", "1e2", "1%0A", "9007199254740992", "1&after=2"]) {
+    const result = await rawExport(url, "gzip", "GET", `?after=${value}`);
+    assert.equal(result.status, 400, value);
+    assert.equal(result.headers["content-encoding"], undefined);
+    assert.match(JSON.parse(result.body.toString("utf8")).error, /^after must/);
+  }
+  const head = await rawExport(url, undefined, "HEAD", "?after=-1");
+  assert.equal(head.status, 400);
+  assert.equal(head.body.length, 0);
 });
