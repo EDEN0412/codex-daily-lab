@@ -13,6 +13,7 @@ const exportHeaders = {
   "Content-Disposition": header("ExportDisposition"),
   "Content-Encoding": header("ExportEncoding"),
   Vary: header("ExportVary"),
+  "X-Export-Through": header("ExportThrough"),
   "Cache-Control": header("NoStore"),
 };
 
@@ -32,7 +33,11 @@ const creationErrors = {
   "500": response("InternalError"),
   "503": response("IdempotencyCapacity"),
 };
-const exportEncodingParameter = { $ref: "#/components/parameters/ExportAcceptEncoding" };
+const exportParameters = [
+  { $ref: "#/components/parameters/ExportAcceptEncoding" },
+  { $ref: "#/components/parameters/TaskAfter" },
+  { $ref: "#/components/parameters/ExportThrough" },
+];
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
 export const openApiDocument = {
@@ -144,7 +149,7 @@ export const openApiDocument = {
       get: {
         operationId: "exportTasks",
         summary: "Download tasks as NDJSON, optionally starting after a task ID",
-        parameters: [exportEncodingParameter, { $ref: "#/components/parameters/TaskAfter" }],
+        parameters: exportParameters,
         responses: {
           "200": {
             description: "UTF-8 NDJSON streamed in ascending ID order, one task per line. Tasks inserted after the export starts are excluded. May be empty.",
@@ -164,10 +169,10 @@ export const openApiDocument = {
       head: {
         operationId: "getExportHeaders",
         summary: "Get NDJSON download headers",
-        parameters: [exportEncodingParameter, { $ref: "#/components/parameters/TaskAfter" }],
+        parameters: exportParameters,
         responses: {
           "200": { description: "Download headers without a response body", headers: exportHeaders },
-          "400": { description: "Invalid task ID cursor without a response body", headers: requestIdHeaders },
+          "400": { description: "Invalid task ID bound without a response body", headers: requestIdHeaders },
           "406": response("ExportEncodingUnavailable"),
           "500": { description: "Internal error without a response body", headers: requestIdHeaders },
         },
@@ -341,6 +346,12 @@ export const openApiDocument = {
         description: "Exclusive task ID cursor in decimal digits. Use nextAfter when paging, or the last complete record ID when resuming an export.",
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },
+      ExportThrough: {
+        name: "through",
+        in: "query",
+        description: "Inclusive task ID ceiling. Reuse X-Export-Through to resume the same export. A bound at or below after produces an empty response.",
+        schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      },
       ExportAcceptEncoding: {
         name: "Accept-Encoding",
         in: "header",
@@ -368,6 +379,11 @@ export const openApiDocument = {
       ExportEncoding: {
         description: "Present when the NDJSON response uses gzip compression.",
         schema: { type: "string", enum: ["gzip"] },
+      },
+      ExportThrough: {
+        description: "Effective inclusive ID ceiling, or 0 if the store is empty. Present on GET and HEAD.",
+        required: true,
+        schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },
       ExportVary: {
         description: "The response can vary with the requested content coding.",

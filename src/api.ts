@@ -49,13 +49,13 @@ function queryParameters(request: IncomingMessage): URLSearchParams {
   return new URLSearchParams(queryOffset === -1 ? "" : target.slice(queryOffset + 1));
 }
 
-function parseAfter(cursors: string[]): number | undefined {
+function parseTaskId(cursors: string[]): number | undefined {
   const text = cursors[0] ?? "0";
-  const after = Number(text);
-  if (cursors.length > 1 || !/^(0|[1-9]\d*)$/.test(text) || !Number.isSafeInteger(after)) {
+  const id = Number(text);
+  if (cursors.length > 1 || !/^(0|[1-9]\d*)$/.test(text) || !Number.isSafeInteger(id)) {
     return undefined;
   }
-  return after;
+  return id;
 }
 
 function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
@@ -72,20 +72,29 @@ function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: 
     return;
   }
 
-  const cursors = queryParameters(request).getAll("after");
-  const after = parseAfter(cursors);
+  const query = queryParameters(request);
+  const cursors = query.getAll("after");
+  const after = parseTaskId(cursors);
   if (after === undefined) {
     sendJson(response, 400, { error: invalidAfter });
     return;
   }
 
-  const snapshot = tasks.exportSnapshot(cursors.length ? after : undefined);
+  const upperBounds = query.getAll("through");
+  const through = parseTaskId(upperBounds);
+  if (through === undefined) {
+    sendJson(response, 400, { error: "through must be a single non-negative safe integer" });
+    return;
+  }
+
+  const snapshot = tasks.exportSnapshot(cursors.length ? after : undefined, upperBounds.length ? through : undefined);
   if (encoding === "gzip") {
     response.setHeader("Content-Encoding", "gzip");
   }
   response.writeHead(200, {
     "Content-Type": "application/x-ndjson; charset=utf-8",
     "Content-Disposition": 'attachment; filename="tasks.ndjson"',
+    "X-Export-Through": String(snapshot.through),
     "Cache-Control": "no-store",
   });
   if (request.method === "HEAD") {
@@ -93,7 +102,7 @@ function exportTasks(request: IncomingMessage, response: ServerResponse, tasks: 
     return;
   }
 
-  const lines = Readable.from(taskExportLines(snapshot), { objectMode: false, highWaterMark: 16 * 1024 });
+  const lines = Readable.from(taskExportLines(snapshot.tasks), { objectMode: false, highWaterMark: 16 * 1024 });
   const streams = encoding === "gzip" ? [lines, createGzip(), response] : [lines, response];
   pipeline(streams, () => {
     // Pipeline closes the streams on errors, including client disconnects.
@@ -128,7 +137,7 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     sendJson(response, 400, { error: "limit must be a single integer from 1 to 100" });
     return;
   }
-  const after = parseAfter(cursors);
+  const after = parseTaskId(cursors);
   if (after === undefined) {
     sendJson(response, 400, { error: invalidAfter });
     return;

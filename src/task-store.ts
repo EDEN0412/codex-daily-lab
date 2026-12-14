@@ -48,19 +48,18 @@ export class TaskStore {
     };
   }
 
-  exportSnapshot(after?: number): Iterable<Task> {
+  exportSnapshot(after?: number, through?: number): { through: number; tasks: Iterable<Task> } {
+    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
+    if (!latest) {
+      return { through: 0, tasks: [] };
+    }
+
+    // AUTOINCREMENT lets a resumed export keep the original ID ceiling while new tasks are added.
+    const lastId = Math.min(Math.max(0, latest.id as number), through ?? Number.MAX_SAFE_INTEGER);
     const page = this.database.prepare(
       "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id LIMIT ?",
     );
-    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
-    if (!latest) {
-      return [];
-    }
-
-    // This store only appends tasks with AUTOINCREMENT IDs. Capture the last ID
-    // before streaming so writes can proceed without a long-lived read cursor.
-    const lastId = BigInt(latest.id as number);
-    return (function* (): Generator<Task> {
+    const tasks = (function* (): Generator<Task> {
       let firstId = after === undefined ? minimumSqliteId : BigInt(after) + 1n;
       while (firstId <= lastId) {
         const rows = page.all(firstId, lastId, exportBatchSize) as unknown as TaskRow[];
@@ -73,6 +72,7 @@ export class TaskStore {
         firstId = BigInt(rows[rows.length - 1].id) + 1n;
       }
     })();
+    return { through: lastId, tasks };
   }
 
   create(title: string): Task {
