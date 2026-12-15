@@ -2,7 +2,7 @@ import { createRequestMetrics } from "./metrics.js";
 import { openApiDocument } from "./openapi.js";
 import { TextDecoder } from "node:util";
 import { TaskIdempotency } from "./idempotency.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pipeline, Readable } from "node:stream";
 import { createServer } from "node:http";
 import { createGzip } from "node:zlib";
@@ -122,12 +122,44 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
+function matchesTaskListTag(header: string | undefined, etag: string): boolean {
+  const value = header?.trim() ?? "";
+  if (value === "*") {
+    return true;
+  }
+
+  // A quoted tag can contain a comma. Ignore weak prefixes while comparing tags.
+  const member = /[ \t]*(?:(?:W\/)?"([!#-~\x80-\xff]*)")?[ \t]*(?:,|$)/y;
+  let matched = false;
+  while (member.lastIndex < value.length) {
+    const entry = member.exec(value);
+    if (!entry) {
+      return false;
+    }
+    matched ||= entry[1] !== undefined && etag === '"' + entry[1] + '"';
+  }
+  return matched;
+}
+
+function sendTaskList(request: IncomingMessage, response: ServerResponse, result: { tasks: Task[] }): void {
+  const body = JSON.stringify(result);
+  const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
+  const headers = { ETag: etag, "Cache-Control": "private, no-cache" };
+  if (matchesTaskListTag(request.headers["if-none-match"], etag)) {
+    response.writeHead(304, headers);
+    response.end();
+    return;
+  }
+  response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+  response.end(body);
+}
+
 function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
   const query = queryParameters(request);
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   if (limits.length === 0 && cursors.length === 0) {
-    sendJson(response, 200, { tasks: tasks.values() });
+    sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
 
@@ -143,7 +175,7 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     return;
   }
 
-  sendJson(response, 200, tasks.page(after, limit));
+  sendTaskList(request, response, tasks.page(after, limit));
 }
 
 function acceptsJson(
