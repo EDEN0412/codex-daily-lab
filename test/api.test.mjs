@@ -213,3 +213,64 @@ test("invalid and duplicate pagination parameters return 400", async () => {
     }
   }
 });
+
+test("task lists revalidate with matching tags and return the updated list after a write", async () => {
+  const url = baseUrl + "/tasks";
+  const initial = await fetch(url);
+  assert.equal(initial.status, 200);
+  const etag = initial.headers.get("etag");
+  assert.match(etag, /^"[a-f0-9]{64}"$/);
+  assert.equal(initial.headers.get("cache-control"), "private, no-cache");
+  assert.deepEqual(await initial.json(), { tasks: [] });
+
+  for (const candidate of [etag, 'W/' + etag, '"other,tag", W/' + etag, "*"]) {
+    const response = await fetch(url, { headers: { "If-None-Match": candidate } });
+    assert.equal(response.status, 304);
+    assert.equal(response.headers.get("etag"), etag);
+    assert.equal(response.headers.get("cache-control"), "private, no-cache");
+    assert.equal(await response.text(), "");
+  }
+
+  const malformed = await fetch(url, { headers: { "If-None-Match": etag + ", malformed" } });
+  assert.equal(malformed.status, 200);
+  await malformed.json();
+  const created = await postTask('{"title":"New task"}');
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get("etag"), null);
+  const task = await created.json();
+  const updated = await fetch(url, { headers: { "If-None-Match": etag } });
+  assert.equal(updated.status, 200);
+  assert.notEqual(updated.headers.get("etag"), etag);
+  assert.deepEqual(await updated.json(), { tasks: [task] });
+});
+
+test("task page validators only change when that page's response changes", async () => {
+  for (const title of ["first", "second"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const firstUrl = baseUrl + "/tasks?limit=1";
+  const lastUrl = baseUrl + "/tasks?limit=1&after=1";
+  const first = await fetch(firstUrl);
+  const last = await fetch(lastUrl);
+  const firstTag = first.headers.get("etag");
+  const lastTag = last.headers.get("etag");
+  assert.notEqual(firstTag, lastTag);
+  assert.equal((await first.json()).nextAfter, 1);
+  assert.equal((await last.json()).nextAfter, null);
+
+  const created = await postTask('{"title":"third"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  const unchanged = await fetch(firstUrl, { headers: { "If-None-Match": firstTag } });
+  assert.equal(unchanged.status, 304);
+  const changed = await fetch(lastUrl, { headers: { "If-None-Match": lastTag } });
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get("etag"), lastTag);
+  assert.equal((await changed.json()).nextAfter, 2);
+  const invalid = await fetch(baseUrl + "/tasks?limit=0", { headers: { "If-None-Match": "*" } });
+  assert.equal(invalid.status, 400);
+  await invalid.json();
+});

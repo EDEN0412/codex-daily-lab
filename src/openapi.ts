@@ -7,6 +7,11 @@ const createdHeaders = {
   ...requestIdHeaders,
   "Idempotency-Replayed": header("IdempotencyReplayed"),
 };
+const taskListHeaders = {
+  ...requestIdHeaders,
+  ETag: header("TaskListETag"),
+  "Cache-Control": header("TaskListCacheControl"),
+};
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
 const exportHeaders = {
   ...requestIdHeaders,
@@ -80,6 +85,12 @@ export const openApiDocument = {
         description: "Provide limit or after to request a page. With neither parameter, the response contains all tasks and no cursor.",
         parameters: [
           {
+            name: "If-None-Match",
+            in: "header",
+            description: "Previously received ETag values for this representation. A match returns 304.",
+            schema: { type: "string" },
+          },
+          {
             name: "limit",
             in: "query",
             description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
@@ -88,7 +99,8 @@ export const openApiDocument = {
           { $ref: "#/components/parameters/TaskAfter" },
         ],
         responses: {
-          "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult"),
+          "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListHeaders),
+          "304": { description: "Task list unchanged. No response body.", headers: taskListHeaders },
           "400": response("InvalidPagination"),
           "500": response("InternalError"),
         },
@@ -375,6 +387,16 @@ export const openApiDocument = {
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
+      },
+      TaskListETag: {
+        description: "Validator for the returned task list or page",
+        required: true,
+        schema: { type: "string" },
+      },
+      TaskListCacheControl: {
+        description: "Private clients can store this response and must revalidate it before reuse",
+        required: true,
+        schema: { type: "string", const: "private, no-cache" },
       },
       ExportEncoding: {
         description: "Present when the NDJSON response uses gzip compression.",
