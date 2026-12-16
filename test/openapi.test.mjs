@@ -46,7 +46,7 @@ test("OpenAPI document has valid local references and describes the available AP
   const expectedMethods = {
     "/health": ["get"],
     "/ready": ["get", "head"],
-    "/tasks": ["get", "post"],
+    "/tasks": ["get", "head", "post"],
     "/tasks/batch": ["post"],
     "/tasks/import": ["post"],
     "/tasks/export": ["get", "head"],
@@ -70,6 +70,9 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/ready", status: 200 },
     { path: "/ready", method: "HEAD", status: 200 },
     { path: "/tasks", status: 200 },
+    { path: "/tasks", method: "HEAD", status: 200 },
+    { path: "/tasks", method: "HEAD", query: "?limit=0", status: 400 },
+    { path: "/tasks", method: "HEAD", ifNoneMatch: "*", status: 304 },
     { path: "/tasks", query: "?limit=1", status: 200 },
     { path: "/tasks", query: "?limit=0", status: 400 },
     { path: "/tasks/export", status: 200 },
@@ -91,13 +94,16 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks/import", method: "POST", body: "invalid", type: "text/plain", status: 415 },
     { path: "/tasks", method: "POST", body: "x".repeat(4097), status: 413 },
   ];
-  for (const { path, query = "", method = "GET", body, type = "application/json", status, key, acceptEncoding } of cases) {
+  for (const { path, query = "", method = "GET", body, type = "application/json", status, key, acceptEncoding, ifNoneMatch } of cases) {
     const headers = { "Content-Type": type };
     if (key) {
       headers["Idempotency-Key"] = key;
     }
     if (acceptEncoding) {
       headers["Accept-Encoding"] = acceptEncoding;
+    }
+    if (ifNoneMatch) {
+      headers["If-None-Match"] = ifNoneMatch;
     }
     const actual = await request(path + query, { method, headers, body });
     assert.equal(actual.status, status, `${method} ${path}`);
