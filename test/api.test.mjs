@@ -139,7 +139,7 @@ test("unknown routes return 404", async () => {
 });
 
 test("unsupported methods return 405 and describe the allowed methods", async () => {
-  for (const [path, allowed] of [["/health", "GET"], ["/tasks", "GET, POST"]]) {
+  for (const [path, allowed] of [["/health", "GET"], ["/tasks", "GET, HEAD, POST"]]) {
     const response = await fetch(`${baseUrl}${path}`, { method: "PATCH" });
     assert.equal(response.status, 405);
     assert.equal(response.headers.get("allow"), allowed);
@@ -273,4 +273,51 @@ test("task page validators only change when that page's response changes", async
   const invalid = await fetch(baseUrl + "/tasks?limit=0", { headers: { "If-None-Match": "*" } });
   assert.equal(invalid.status, 400);
   await invalid.json();
+});
+
+test("HEAD /tasks returns the GET headers for full lists and pages without a body", async () => {
+  for (const title of ["確認する", "レビュー 🚀"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+  for (const query of ["", "?limit=1", "?limit=1&after=1"]) {
+    const url = baseUrl + "/tasks" + query;
+    const get = await fetch(url);
+    const bytes = (await get.arrayBuffer()).byteLength;
+    assert.equal(get.headers.get("content-length"), String(bytes));
+    const head = await fetch(url, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    for (const name of ["content-type", "content-length", "cache-control", "etag"]) {
+      assert.ok(get.headers.has(name));
+      assert.equal(head.headers.get(name), get.headers.get(name));
+    }
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  }
+});
+
+test("conditional HEAD mirrors task-list validation and 304 responses", async () => {
+  const url = baseUrl + "/tasks?limit=1";
+  const initial = await fetch(url, { method: "HEAD" });
+  const headers = { "If-None-Match": initial.headers.get("etag") };
+  const unchanged = await fetch(url, { method: "HEAD", headers });
+  assert.equal(unchanged.status, 304);
+  assert.equal(unchanged.headers.get("etag"), headers["If-None-Match"]);
+  assert.equal(unchanged.headers.get("content-length"), null);
+  assert.equal(await unchanged.text(), "");
+
+  const created = await postTask('{"title":"New task"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  const updated = await fetch(url, { method: "HEAD", headers });
+  assert.equal(updated.status, 200);
+  assert.notEqual(updated.headers.get("etag"), headers["If-None-Match"]);
+  assert.equal(await updated.text(), "");
+
+  const invalid = await fetch(baseUrl + "/tasks?after=-1", {
+    method: "HEAD",
+    headers: { "If-None-Match": "*" },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(await invalid.text(), "");
 });

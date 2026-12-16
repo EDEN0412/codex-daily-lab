@@ -150,8 +150,12 @@ function sendTaskList(request: IncomingMessage, response: ServerResponse, result
     response.end();
     return;
   }
-  response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
-  response.end(body);
+  response.writeHead(200, {
+    ...headers,
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  response.end(request.method === "HEAD" ? undefined : body);
 }
 
 function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
@@ -464,7 +468,7 @@ export function createApi(databasePath = ":memory:") {
     }
 
     if (path === "/tasks") {
-      if (request.method === "GET") {
+      if (request.method === "GET" || request.method === "HEAD") {
         listTasks(request, response, tasks);
       } else if (request.method === "POST") {
         void createTask(request, response, tasks, idempotency).catch(() => {
@@ -473,7 +477,7 @@ export function createApi(databasePath = ":memory:") {
           }
         });
       } else {
-        sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, POST" });
+        sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD, POST" });
       }
       return;
     }

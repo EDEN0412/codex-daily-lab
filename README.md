@@ -107,6 +107,13 @@ curl 'http://127.0.0.1:3000/tasks?limit=20&after=20'
 全件取得とページ取得のどちらでも、内容が同じなら本文なしの `304 Not Modified` を返します。
 内容が変わった場合は、新しい `ETag` とともに `200` で返します。
 
+`HEAD /tasks` では、同じクエリのGETに対応する `ETag` と `Content-Length` を本文なしで確認できます。
+`If-None-Match` も使えます。
+
+```sh
+curl -I 'http://127.0.0.1:3000/tasks?limit=20'
+```
+
 ## タスクを一括登録
 
 `POST /tasks/batch` に `Content-Type: application/json` を指定し、`{"tasks":[{"title":"…"}]}` を送ります。

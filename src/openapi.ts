@@ -45,6 +45,24 @@ const exportParameters = [
 ];
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
+const taskListParameters = [
+  {
+    name: "If-None-Match",
+    in: "header",
+    description: "Previously received ETag values for this representation. A match returns 304.",
+    schema: { type: "string" },
+  },
+  {
+    name: "limit",
+    in: "query",
+    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
+    schema: { type: "integer", minimum: 1, maximum: 100 },
+  },
+  { $ref: "#/components/parameters/TaskAfter" },
+];
+const taskListSuccessHeaders = { ...taskListHeaders, "Content-Length": header("TaskListContentLength") };
+const taskListNotModified = { description: "Task list unchanged. No response body.", headers: taskListHeaders };
+
 export const openApiDocument = {
   openapi: "3.1.0",
   info: {
@@ -83,26 +101,23 @@ export const openApiDocument = {
         operationId: "listTasks",
         summary: "List tasks in ascending ID order",
         description: "Provide limit or after to request a page. With neither parameter, the response contains all tasks and no cursor.",
-        parameters: [
-          {
-            name: "If-None-Match",
-            in: "header",
-            description: "Previously received ETag values for this representation. A match returns 304.",
-            schema: { type: "string" },
-          },
-          {
-            name: "limit",
-            in: "query",
-            description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
-            schema: { type: "integer", minimum: 1, maximum: 100 },
-          },
-          { $ref: "#/components/parameters/TaskAfter" },
-        ],
+        parameters: taskListParameters,
         responses: {
-          "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListHeaders),
-          "304": { description: "Task list unchanged. No response body.", headers: taskListHeaders },
+          "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
+          "304": taskListNotModified,
           "400": response("InvalidPagination"),
           "500": response("InternalError"),
+        },
+      },
+      head: {
+        operationId: "getTaskListHeaders",
+        summary: "Get task list or page metadata without the response body",
+        parameters: taskListParameters,
+        responses: {
+          "200": { description: "Headers of the corresponding GET response", headers: taskListSuccessHeaders },
+          "304": taskListNotModified,
+          "400": { description: "Invalid pagination without a response body", headers: requestIdHeaders },
+          "500": { description: "Internal error without a response body", headers: requestIdHeaders },
         },
       },
       post: {
@@ -387,6 +402,11 @@ export const openApiDocument = {
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
+      },
+      TaskListContentLength: {
+        description: "Length of the corresponding GET response body in bytes",
+        required: true,
+        schema: { type: "integer", minimum: 0 },
       },
       TaskListETag: {
         description: "Validator for the returned task list or page",
