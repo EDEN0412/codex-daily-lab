@@ -10,6 +10,7 @@ const createdHeaders = {
 const taskListHeaders = {
   ...requestIdHeaders,
   ETag: header("TaskListETag"),
+  Link: header("TaskListNextLink"),
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
@@ -402,6 +403,10 @@ export const openApiDocument = {
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
+      },
+      TaskListNextLink: {
+        description: 'When a next page exists, a relative link with rel="next", resolved against the current request URL.',
+        schema: { type: "string" },
       },
       TaskListContentLength: {
         description: "Length of the corresponding GET response body in bytes",

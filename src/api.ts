@@ -141,10 +141,18 @@ function matchesTaskListTag(header: string | undefined, etag: string): boolean {
   return matched;
 }
 
-function sendTaskList(request: IncomingMessage, response: ServerResponse, result: { tasks: Task[] }): void {
+function sendTaskList(
+  request: IncomingMessage,
+  response: ServerResponse,
+  result: { tasks: Task[] },
+  nextLink?: string,
+): void {
   const body = JSON.stringify(result);
   const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
-  const headers = { ETag: etag, "Cache-Control": "private, no-cache" };
+  const headers: Record<string, string> = { ETag: etag, "Cache-Control": "private, no-cache" };
+  if (nextLink) {
+    headers.Link = nextLink;
+  }
   if (matchesTaskListTag(request.headers["if-none-match"], etag)) {
     response.writeHead(304, headers);
     response.end();
@@ -179,7 +187,9 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     return;
   }
 
-  sendTaskList(request, response, tasks.page(after, limit));
+  const page = tasks.page(after, limit);
+  const nextLink = page.nextAfter === null ? undefined : `<?limit=${limit}&after=${page.nextAfter}>; rel="next"`;
+  sendTaskList(request, response, page, nextLink);
 }
 
 function acceptsJson(

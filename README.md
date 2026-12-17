@@ -90,7 +90,10 @@ TASK_DB_PATH=data/tasks-restored.sqlite npm start
 ## タスク一覧をページ単位で取得
 
 `GET /tasks?limit=20` でIDの昇順に最大20件取得できます。応答の `nextAfter` が数値の場合は、
-次のリクエストの `after` に渡してください。最後のページでは `nextAfter` は `null` になります。
+次のリクエストの `after` に渡してください。URLを組み立てる代わりに、応答の `Link` ヘッダーにある
+`rel="next"` の相対URLを、現在のリクエストURLを基準にたどることもできます。
+最後のページでは `nextAfter` が `null` になり、`Link` は省略されます。
+次ページがある場合、`HEAD` や条件付きリクエストの `304` でも同じリンクが返ります。
 
 ```sh
 curl 'http://127.0.0.1:3000/tasks?limit=20'
