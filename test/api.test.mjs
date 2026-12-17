@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { afterEach, beforeEach, test } from "node:test";
+import { URL } from "node:url";
 import { createApi } from "../dist/api.js";
 
 let server;
@@ -320,4 +321,43 @@ test("conditional HEAD mirrors task-list validation and 304 responses", async ()
   });
   assert.equal(invalid.status, 400);
   assert.equal(await invalid.text(), "");
+});
+
+test("paginated tasks expose a next link on GET, HEAD, and 304", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const firstUrl = baseUrl + "/tasks?limit=2";
+  const first = await fetch(firstUrl);
+  const link = first.headers.get("link");
+  assert.equal(link, '<?limit=2&after=2>; rel="next"');
+  assert.deepEqual(await first.json(), {
+    tasks: [{ id: 1, title: "first" }, { id: 2, title: "second" }],
+    nextAfter: 2,
+  });
+
+  const head = await fetch(firstUrl, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(await head.text(), "");
+
+  for (const method of ["GET", "HEAD"]) {
+    const cached = await fetch(firstUrl, { method, headers: { "If-None-Match": first.headers.get("etag") } });
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get("link"), link);
+    assert.equal(await cached.text(), "");
+  }
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const next = await fetch(new URL(target, firstUrl));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 3, title: "third" }], nextAfter: null });
+
+  const full = await fetch(baseUrl + "/tasks");
+  assert.equal(full.headers.get("link"), null);
+  assert.equal((await full.json()).tasks.length, 3);
 });
