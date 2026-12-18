@@ -11,6 +11,7 @@ const taskListHeaders = {
   ...requestIdHeaders,
   ETag: header("TaskListETag"),
   Link: header("TaskListNextLink"),
+  "X-Tasks-Through": header("TaskListThrough"),
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
@@ -56,10 +57,21 @@ const taskListParameters = [
   {
     name: "limit",
     in: "query",
-    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when only after is set.",
+    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when after or through is set without limit.",
     schema: { type: "integer", minimum: 1, maximum: 100 },
   },
   { $ref: "#/components/parameters/TaskAfter" },
+  {
+    name: "through",
+    in: "query",
+    description: "Inclusive task ID ceiling. Use latest to pin the current maximum ID, or reuse X-Tasks-Through.",
+    schema: {
+      oneOf: [
+        { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        { type: "string", const: "latest" },
+      ],
+    },
+  },
 ];
 const taskListSuccessHeaders = { ...taskListHeaders, "Content-Length": header("TaskListContentLength") };
 const taskListNotModified = { description: "Task list unchanged. No response body.", headers: taskListHeaders };
@@ -101,7 +113,7 @@ export const openApiDocument = {
       get: {
         operationId: "listTasks",
         summary: "List tasks in ascending ID order",
-        description: "Provide limit or after to request a page. With neither parameter, the response contains all tasks and no cursor.",
+        description: "Provide limit, after, or through to request a page. With none of these parameters, the response contains all tasks without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
@@ -403,6 +415,10 @@ export const openApiDocument = {
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
+      },
+      TaskListThrough: {
+        description: "Effective maximum ID when through is specified. Next-page links carry this value forward.",
+        schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },
       TaskListNextLink: {
         description: 'When a next page exists, a relative link with rel="next", resolved against the current request URL.',
