@@ -145,14 +145,11 @@ function sendTaskList(
   request: IncomingMessage,
   response: ServerResponse,
   result: { tasks: Task[] },
-  nextLink?: string,
+  pageHeaders: Record<string, string> = {},
 ): void {
   const body = JSON.stringify(result);
   const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
-  const headers: Record<string, string> = { ETag: etag, "Cache-Control": "private, no-cache" };
-  if (nextLink) {
-    headers.Link = nextLink;
-  }
+  const headers = { ...pageHeaders, ETag: etag, "Cache-Control": "private, no-cache" };
   if (matchesTaskListTag(request.headers["if-none-match"], etag)) {
     response.writeHead(304, headers);
     response.end();
@@ -170,7 +167,8 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const query = queryParameters(request);
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
-  if (limits.length === 0 && cursors.length === 0) {
+  const ceilings = query.getAll("through");
+  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -187,9 +185,26 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     return;
   }
 
-  const page = tasks.page(after, limit);
-  const nextLink = page.nextAfter === null ? undefined : `<?limit=${limit}&after=${page.nextAfter}>; rel="next"`;
-  sendTaskList(request, response, page, nextLink);
+  const pageHeaders: Record<string, string> = {};
+  let through: number | undefined;
+  if (ceilings.length > 0) {
+    const requested = ceilings.length === 1 && ceilings[0] === "latest"
+      ? Number.MAX_SAFE_INTEGER
+      : parseTaskId(ceilings);
+    if (requested === undefined) {
+      sendJson(response, 400, { error: "through must be a single non-negative safe integer or latest" });
+      return;
+    }
+    through = tasks.taskIdCeiling(requested);
+    pageHeaders["X-Tasks-Through"] = String(through);
+  }
+
+  const page = tasks.page(after, limit, through);
+  if (page.nextAfter !== null) {
+    const ceiling = through === undefined ? "" : `&through=${through}`;
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}>; rel="next"`;
+  }
+  sendTaskList(request, response, page, pageHeaders);
 }
 
 function acceptsJson(

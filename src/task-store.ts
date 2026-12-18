@@ -8,6 +8,7 @@ export interface Task {
 
 const exportBatchSize = 100;
 const minimumSqliteId = -(2n ** 63n);
+const maximumSqliteId = 2n ** 63n - 1n;
 
 interface TaskRow {
   id: number;
@@ -38,10 +39,15 @@ export class TaskStore {
     return (rows as unknown as TaskRow[]).map(toTask);
   }
 
-  page(after: number, limit: number): { tasks: Task[]; nextAfter: number | null } {
+  taskIdCeiling(through = Number.MAX_SAFE_INTEGER): number {
+    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
+    return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
+  }
+
+  page(after: number, limit: number, through?: number): { tasks: Task[]; nextAfter: number | null } {
     const rows = this.database.prepare(
-      "SELECT id, title_json FROM tasks WHERE id > ? ORDER BY id LIMIT ?",
-    ).all(after, limit + 1) as unknown as TaskRow[];
+      "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
+    ).all(after, through ?? maximumSqliteId, limit + 1) as unknown as TaskRow[];
     return {
       tasks: rows.slice(0, limit).map(toTask),
       nextAfter: rows.length > limit ? rows[limit - 1].id : null,
@@ -49,13 +55,8 @@ export class TaskStore {
   }
 
   exportSnapshot(after?: number, through?: number): { through: number; tasks: Iterable<Task> } {
-    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
-    if (!latest) {
-      return { through: 0, tasks: [] };
-    }
-
     // AUTOINCREMENT lets a resumed export keep the original ID ceiling while new tasks are added.
-    const lastId = Math.min(Math.max(0, latest.id as number), through ?? Number.MAX_SAFE_INTEGER);
+    const lastId = this.taskIdCeiling(through);
     const page = this.database.prepare(
       "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id LIMIT ?",
     );
