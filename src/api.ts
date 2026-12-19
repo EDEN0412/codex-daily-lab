@@ -168,7 +168,14 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   const ceilings = query.getAll("through");
-  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0) {
+  const totals = query.getAll("includeTotal");
+  const totalOption = totals[0] ?? "false";
+  if (totals.length > 1 || (totalOption !== "false" && totalOption !== "true")) {
+    sendJson(response, 400, { error: "includeTotal must be a single true or false value" });
+    return;
+  }
+  const includeTotal = totalOption === "true";
+  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0 && !includeTotal) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -199,10 +206,16 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  const page = tasks.page(after, limit, through);
+  // Use the same upper bound for the count and page, even if another connection inserts a task.
+  const pageCeiling = through ?? (includeTotal ? tasks.taskIdCeiling() : undefined);
+  if (includeTotal && pageCeiling !== undefined) {
+    pageHeaders["X-Total-Count"] = String(tasks.countThrough(pageCeiling));
+  }
+  const page = tasks.page(after, limit, pageCeiling);
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}>; rel="next"`;
+    const countOption = includeTotal ? "&includeTotal=true" : "";
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${countOption}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }

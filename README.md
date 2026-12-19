@@ -114,6 +114,13 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 手動でURLを組み立てる場合は、前ページの `nextAfter` とこの最大IDを `after` と `through` に渡してください。
 `through` のみを指定すると、1ページは最大50件です。
 
+### ページの総件数を取得
+
+`GET /tasks?limit=20&through=latest&includeTotal=true` は、固定した最大IDまでの総件数を
+`X-Total-Count` ヘッダーに返します。集計には現在のカーソル `after` や取得件数 `limit` を適用しません。
+次ページのリンクにも `includeTotal=true` が引き継がれます。ヘッダーはHEADと条件付きリクエストの
+`304` でも取得できます。総件数が必要なリクエストだけで指定できます。
+
 ### 一覧に変更があったときだけ取得
 
 一覧の応答ヘッダー `ETag` を保存し、同じURLを再取得するときに `If-None-Match` として送れます。

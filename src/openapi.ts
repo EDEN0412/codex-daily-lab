@@ -12,6 +12,7 @@ const taskListHeaders = {
   ETag: header("TaskListETag"),
   Link: header("TaskListNextLink"),
   "X-Tasks-Through": header("TaskListThrough"),
+  "X-Total-Count": header("TaskListTotal"),
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
@@ -72,6 +73,12 @@ const taskListParameters = [
       ],
     },
   },
+  {
+    name: "includeTotal",
+    in: "query",
+    description: "Set to true to request X-Total-Count. Defaults to a 50-task page if limit is omitted.",
+    schema: { type: "boolean", default: false },
+  },
 ];
 const taskListSuccessHeaders = { ...taskListHeaders, "Content-Length": header("TaskListContentLength") };
 const taskListNotModified = { description: "Task list unchanged. No response body.", headers: taskListHeaders };
@@ -113,7 +120,7 @@ export const openApiDocument = {
       get: {
         operationId: "listTasks",
         summary: "List tasks in ascending ID order",
-        description: "Provide limit, after, or through to request a page. With none of these parameters, the response contains all tasks without a cursor.",
+        description: "Provide limit, after, through, or includeTotal=true to request a page. Otherwise the response contains all tasks without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
@@ -415,6 +422,10 @@ export const openApiDocument = {
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
+      },
+      TaskListTotal: {
+        description: "Total tasks in the requested range before applying after and limit. Present when includeTotal=true.",
+        schema: { type: "integer", minimum: 0 },
       },
       TaskListThrough: {
         description: "Effective maximum ID when through is specified. Next-page links carry this value forward.",

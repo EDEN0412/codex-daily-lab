@@ -44,6 +44,11 @@ export class TaskStore {
     return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
   }
 
+  countThrough(through: number): number {
+    const row = this.database.prepare("SELECT COUNT(*) AS total FROM tasks WHERE id > 0 AND id <= ?").get(through);
+    return row?.total as number;
+  }
+
   page(after: number, limit: number, through?: number): { tasks: Task[]; nextAfter: number | null } {
     const rows = this.database.prepare(
       "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
