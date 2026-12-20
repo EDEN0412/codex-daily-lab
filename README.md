@@ -280,7 +280,9 @@ SHA の明示を組み合わせて、通常の手動 PR と区別します。手
 既存の `CI` を変更せず、PR の CI が完了してから `Codex auto-merge` を起動します。
 当該 PR の現在のコミットと `main` の SHA、`verify` の Lint・テスト（型チェックを含む）、
 マージ可否を確認して、標準の `GITHUB_TOKEN` で Squash Merge します。
-結果は PR のタイムラインおよび Actions の実行サマリーで確認できます。
+結果は PR のタイムラインと Actions の実行サマリーで確認できます。
+自動マージのジョブが成功表示でも、条件に合わないとマージは見送られます。
+その場合は `Verify eligibility and squash merge` ステップのログで `Codex auto-merge: Skipped` に続く理由を確認できます。
 `.github/` 配下を変更する PR、下書き PR、フォークからの PR は手動レビューの対象です。
 CI の失敗、競合、設定・権限による拒否がある場合、PR は自動マージされません。
 
