@@ -15,6 +15,13 @@ const taskListHeaders = {
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
+const openApiCacheHeaders = {
+  ...requestIdHeaders,
+  ETag: { description: "Validator for the OpenAPI document", required: true, schema: { type: "string" } },
+  "Cache-Control": header("TaskListCacheControl"),
+};
+const openApiSuccessHeaders = { ...openApiCacheHeaders, "Content-Length": header("TaskListContentLength") };
+const openApiNotModified = { description: "OpenAPI document unchanged. No response body.", headers: openApiCacheHeaders };
 const exportHeaders = {
   ...requestIdHeaders,
   "Content-Disposition": header("ExportDisposition"),
@@ -47,13 +54,14 @@ const exportParameters = [
 ];
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
+const ifNoneMatchParameter = {
+  name: "If-None-Match",
+  in: "header",
+  description: "Previously received ETag values for this representation. A match returns 304.",
+  schema: { type: "string" },
+};
 const taskListParameters = [
-  {
-    name: "If-None-Match",
-    in: "header",
-    description: "Previously received ETag values for this representation. A match returns 304.",
-    schema: { type: "string" },
-  },
+  ifNoneMatchParameter,
   {
     name: "limit",
     in: "query",
@@ -234,12 +242,20 @@ export const openApiDocument = {
       get: {
         operationId: "getOpenApiDocument",
         summary: "Read the OpenAPI document",
-        responses: { "200": jsonResponse("OpenAPI 3.1 document", "OpenApiDocument") },
+        parameters: [ifNoneMatchParameter],
+        responses: {
+          "200": jsonResponse("OpenAPI 3.1 document", "OpenApiDocument", openApiSuccessHeaders),
+          "304": openApiNotModified,
+        },
       },
       head: {
         operationId: "getOpenApiHeaders",
         summary: "Get the OpenAPI document headers",
-        responses: { "200": { description: "JSON document headers without a response body", headers: requestIdHeaders } },
+        parameters: [ifNoneMatchParameter],
+        responses: {
+          "200": { description: "JSON document headers without a response body", headers: openApiSuccessHeaders },
+          "304": openApiNotModified,
+        },
       },
     },
   },
