@@ -14,6 +14,8 @@ import type { Task } from "./task-store.js";
 const maxBodyBytes = 4096;
 const maxBatchBodyBytes = 32 * 1024;
 const maxBatchItems = 50;
+const openApiBody = JSON.stringify(openApiDocument);
+const openApiETag = jsonETag(openApiBody);
 
 function* taskExportLines(tasks: Iterable<Task>): Generator<string> {
   for (const task of tasks) {
@@ -122,7 +124,11 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
-function matchesTaskListTag(header: string | undefined, etag: string): boolean {
+function jsonETag(body: string): string {
+  return '"' + createHash("sha256").update(body).digest("hex") + '"';
+}
+
+function matchesETag(header: string | undefined, etag: string): boolean {
   const value = header?.trim() ?? "";
   if (value === "*") {
     return true;
@@ -141,16 +147,15 @@ function matchesTaskListTag(header: string | undefined, etag: string): boolean {
   return matched;
 }
 
-function sendTaskList(
+function sendRevalidatableJson(
   request: IncomingMessage,
   response: ServerResponse,
-  result: { tasks: Task[] },
-  pageHeaders: Record<string, string> = {},
+  body: string,
+  etag: string,
+  extraHeaders: Record<string, string> = {},
 ): void {
-  const body = JSON.stringify(result);
-  const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
-  const headers = { ...pageHeaders, ETag: etag, "Cache-Control": "private, no-cache" };
-  if (matchesTaskListTag(request.headers["if-none-match"], etag)) {
+  const headers = { ...extraHeaders, ETag: etag, "Cache-Control": "private, no-cache" };
+  if (matchesETag(request.headers["if-none-match"], etag)) {
     response.writeHead(304, headers);
     response.end();
     return;
@@ -161,6 +166,16 @@ function sendTaskList(
     "Content-Length": Buffer.byteLength(body),
   });
   response.end(request.method === "HEAD" ? undefined : body);
+}
+
+function sendTaskList(
+  request: IncomingMessage,
+  response: ServerResponse,
+  result: { tasks: Task[] },
+  pageHeaders?: Record<string, string>,
+): void {
+  const body = JSON.stringify(result);
+  sendRevalidatableJson(request, response, body, jsonETag(body), pageHeaders);
 }
 
 function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
@@ -480,7 +495,7 @@ export function createApi(databasePath = ":memory:") {
 
     if (path === "/openapi.json") {
       if (request.method === "GET" || request.method === "HEAD") {
-        sendJson(response, 200, openApiDocument);
+        sendRevalidatableJson(request, response, openApiBody, openApiETag);
       } else {
         sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
       }

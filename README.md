@@ -223,6 +223,8 @@ curl -X POST http://127.0.0.1:3000/tasks/import \
 `GET /openapi.json` は、APIのエンドポイント、リクエスト・レスポンスの形式、エラーコード、
 ヘッダーを OpenAPI 3.1 のJSONで返します。`HEAD` でも仕様の取得可否を確認できます。
 APIクライアントやドキュメントツールに渡して利用できます。
+取得時の `ETag` を `If-None-Match` に指定すると、仕様が同じ場合は本文なしの `304` が返ります。
+`HEAD` でも同じ `ETag` が使え、通常の `200` 応答では `Content-Length` も確認できます。
 
 ```sh
 curl -f http://127.0.0.1:3000/openapi.json
