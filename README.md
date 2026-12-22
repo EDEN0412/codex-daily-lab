@@ -114,6 +114,11 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 手動でURLを組み立てる場合は、前ページの `nextAfter` とこの最大IDを `after` と `through` に渡してください。
 `through` のみを指定すると、1ページは最大50件です。
 
+新しいIDから順に取得するには `GET /tasks?order=desc&limit=20` を使います。
+最初のページでは `after` を省略し、続きは `Link` をたどるか、同じ `order=desc` と
+`after=<nextAfter>` を指定してください。降順では `after` より小さいIDを取得します。
+`order` だけを指定した場合の上限は50件です。
+
 ### 一覧に変更があったときだけ取得
 
 一覧の応答ヘッダー `ETag` を保存し、同じURLを再取得するときに `If-None-Match` として送れます。

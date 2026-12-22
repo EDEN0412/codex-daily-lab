@@ -65,10 +65,21 @@ const taskListParameters = [
   {
     name: "limit",
     in: "query",
-    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when after or through is set without limit.",
+    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 for a page request without limit.",
     schema: { type: "integer", minimum: 1, maximum: 100 },
   },
-  { $ref: "#/components/parameters/TaskAfter" },
+  {
+    name: "after",
+    in: "query",
+    description: "Exclusive cursor. Use nextAfter from the previous page. Returns IDs above the cursor in ascending order or below it in descending order.",
+    schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  },
+  {
+    name: "order",
+    in: "query",
+    description: "Sort a page by task ID. Omit after for the first descending page.",
+    schema: { type: "string", enum: ["asc", "desc"], default: "asc" },
+  },
   {
     name: "through",
     in: "query",
@@ -120,8 +131,8 @@ export const openApiDocument = {
     "/tasks": {
       get: {
         operationId: "listTasks",
-        summary: "List tasks in ascending ID order",
-        description: "Provide limit, after, or through to request a page. With none of these parameters, the response contains all tasks without a cursor.",
+        summary: "List tasks by ID",
+        description: "Provide limit, after, through, or order to request a page. With none of these parameters, the response contains all tasks in ascending ID order without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
