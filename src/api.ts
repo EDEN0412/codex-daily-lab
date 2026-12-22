@@ -183,7 +183,8 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   const ceilings = query.getAll("through");
-  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0) {
+  const orders = query.getAll("order");
+  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0 && orders.length === 0) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -197,6 +198,11 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const after = parseTaskId(cursors);
   if (after === undefined) {
     sendJson(response, 400, { error: invalidAfter });
+    return;
+  }
+  const order = orders[0] ?? "asc";
+  if (orders.length > 1 || (order !== "asc" && order !== "desc")) {
+    sendJson(response, 400, { error: "order must be asc or desc and may only be specified once" });
     return;
   }
 
@@ -214,10 +220,11 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  const page = tasks.page(after, limit, through);
+  const page = tasks.page(cursors.length ? after : undefined, limit, through, order);
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}>; rel="next"`;
+    const descending = order === "desc" ? "&order=desc" : "";
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }

@@ -417,3 +417,56 @@ test("task pagination validates ceilings and allows zero or an empty range", asy
     assert.match((await response.json()).error, /^through must/);
   }
 });
+
+test("descending pages retain the direction and pinned ceiling in next links and conditional responses", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const response = await postTask(JSON.stringify({ title }));
+    assert.equal(response.status, 201);
+    await response.json();
+  }
+
+  const url = baseUrl + "/tasks?limit=2&order=desc&through=latest";
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-tasks-through"), "3");
+  const link = first.headers.get("link");
+  assert.equal(link, '<?limit=2&after=2&through=3&order=desc>; rel="next"');
+  assert.deepEqual(await first.json(), {
+    tasks: [{ id: 3, title: "third" }, { id: 2, title: "second" }],
+    nextAfter: 2,
+  });
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const next = await fetch(new URL(target, url));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 1, title: "first" }], nextAfter: null });
+
+  const head = await fetch(url, {
+    method: "HEAD",
+    headers: { "If-None-Match": first.headers.get("etag") },
+  });
+  assert.equal(head.status, 304);
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(head.headers.get("x-tasks-through"), "3");
+  assert.equal(await head.text(), "");
+});
+
+test("task order alone requests a page and validates the direction and cursor boundary", async () => {
+  const created = await postTask('{"title":"task"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  for (const order of ["asc", "desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { tasks: [task], nextAfter: null });
+  }
+  const empty = await fetch(baseUrl + "/tasks?order=desc&after=0");
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  for (const order of ["", "DESC", "newest", "asc&order=desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /^order must/);
+  }
+});

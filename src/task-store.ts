@@ -44,10 +44,18 @@ export class TaskStore {
     return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
   }
 
-  page(after: number, limit: number, through?: number): { tasks: Task[]; nextAfter: number | null } {
-    const rows = this.database.prepare(
-      "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
-    ).all(after, through ?? maximumSqliteId, limit + 1) as unknown as TaskRow[];
+  page(after: number | undefined, limit: number, through?: number, order: "asc" | "desc" = "asc"): {
+    tasks: Task[];
+    nextAfter: number | null;
+  } {
+    const descendingCeiling = after === undefined ? through ?? maximumSqliteId : Math.min(through ?? after, after - 1);
+    const rows = (order === "desc"
+      ? this.database.prepare(
+        "SELECT id, title_json FROM tasks WHERE id > 0 AND id <= ? ORDER BY id DESC LIMIT ?",
+      ).all(descendingCeiling, limit + 1)
+      : this.database.prepare(
+        "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
+      ).all(after ?? 0, through ?? maximumSqliteId, limit + 1)) as unknown as TaskRow[];
     return {
       tasks: rows.slice(0, limit).map(toTask),
       nextAfter: rows.length > limit ? rows[limit - 1].id : null,
