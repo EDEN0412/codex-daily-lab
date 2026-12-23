@@ -81,6 +81,12 @@ const taskListParameters = [
     schema: { type: "string", enum: ["asc", "desc"], default: "asc" },
   },
   {
+    name: "from",
+    in: "query",
+    description: "Inclusive minimum task ID in either sort order. Next-page links carry this value forward.",
+    schema: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+  },
+  {
     name: "through",
     in: "query",
     description: "Inclusive task ID ceiling. Use latest to pin the current maximum ID, or reuse X-Tasks-Through.",
@@ -132,7 +138,7 @@ export const openApiDocument = {
       get: {
         operationId: "listTasks",
         summary: "List tasks by ID",
-        description: "Provide limit, after, through, or order to request a page. With none of these parameters, the response contains all tasks in ascending ID order without a cursor.",
+        description: "Provide limit, after, from, through, or order to request a page. With none of these parameters, the response contains all tasks in ascending ID order without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),

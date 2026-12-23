@@ -119,6 +119,10 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 `after=<nextAfter>` を指定してください。降順では `after` より小さいIDを取得します。
 `order` だけを指定した場合の上限は50件です。
 
+`from` は取得する最小IDです。そのIDを含み、昇順と降順の両方で使えます。
+例えば `GET /tasks?from=10&through=30&order=desc` は、IDが10〜30のタスクを降順で返します。
+次ページのリンクにも `from` が引き継がれます。指定範囲にタスクがなければ空のページを返します。
+
 ### 一覧に変更があったときだけ取得
 
 一覧の応答ヘッダー `ETag` を保存し、同じURLを再取得するときに `If-None-Match` として送れます。

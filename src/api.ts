@@ -184,7 +184,8 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const cursors = query.getAll("after");
   const ceilings = query.getAll("through");
   const orders = query.getAll("order");
-  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0 && orders.length === 0) {
+  const floors = query.getAll("from");
+  if ([limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -198,6 +199,11 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const after = parseTaskId(cursors);
   if (after === undefined) {
     sendJson(response, 400, { error: invalidAfter });
+    return;
+  }
+  const from = floors.length === 0 ? 1 : parseTaskId(floors);
+  if (from === undefined || from === 0) {
+    sendJson(response, 400, { error: "from must be a single positive safe integer" });
     return;
   }
   const order = orders[0] ?? "asc";
@@ -220,11 +226,12 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  const page = tasks.page(cursors.length ? after : undefined, limit, through, order);
+  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through, order });
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
     const descending = order === "desc" ? "&order=desc" : "";
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}>; rel="next"`;
+    const floor = floors.length === 0 ? "" : `&from=${from}`;
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }
