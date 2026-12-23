@@ -470,3 +470,59 @@ test("task order alone requests a page and validates the direction and cursor bo
     assert.match((await response.json()).error, /^order must/);
   }
 });
+
+test("task ID ranges stay inclusive and bounded when following links in either direction", async () => {
+  for (const title of ["one", "two", "three", "four"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?limit=2&from=2&through=4&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    const page = await first.json();
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual(page.tasks.map(({ id }) => id), ids.slice(0, 2));
+    assert.equal(page.nextAfter, 3);
+
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("from"), "2");
+    assert.equal(nextUrl.searchParams.get("through"), "4");
+    const head = await fetch(url, { method: "HEAD", headers: { "If-None-Match": first.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("link"), link);
+
+    const created = await postTask('{"title":"added between pages"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const last = await fetch(nextUrl);
+    assert.equal(last.status, 200);
+    assert.equal(last.headers.get("link"), null);
+    const lastPage = await last.json();
+    assert.deepEqual(lastPage.tasks.map(({ id }) => id), ids.slice(2));
+    assert.equal(lastPage.nextAfter, null);
+  }
+});
+
+test("task lower bounds reject invalid input and handle empty or open-ended ranges", async () => {
+  const created = await postTask('{"title":"first"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  const openEnded = await fetch(baseUrl + "/tasks?from=1");
+  assert.equal(openEnded.status, 200);
+  assert.deepEqual(await openEnded.json(), { tasks: [task], nextAfter: null });
+  for (const query of ["from=2&through=1", "from=2&order=desc&after=2", "from=9007199254740991"]) {
+    const empty = await fetch(baseUrl + "/tasks?" + query);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  }
+  for (const from of ["", "0", "-1", "01", "1.5", "9007199254740992", "1&from=2"]) {
+    const invalid = await fetch(baseUrl + "/tasks?from=" + from);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /^from must/);
+  }
+});
