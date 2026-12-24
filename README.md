@@ -123,6 +123,13 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 例えば `GET /tasks?from=10&through=30&order=desc` は、IDが10〜30のタスクを降順で返します。
 次ページのリンクにも `from` が引き継がれます。指定範囲にタスクがなければ空のページを返します。
 
+### ページの総件数を取得
+
+`GET /tasks?from=10&through=latest&includeTotal=true` は、指定したID範囲の総件数を
+`X-Total-Count` に返します。総件数には `after` や `limit` を適用しません。
+次ページのリンクに `includeTotal=true` が引き継がれ、HEADや本文なしの `304` でも総件数を取得できます。
+`through=latest` を初回に指定すると、続きのページにも確定した最大IDが引き継がれ、途中の新規登録は集計から外れます。
+
 ### 一覧に変更があったときだけ取得
 
 一覧の応答ヘッダー `ETag` を保存し、同じURLを再取得するときに `If-None-Match` として送れます。

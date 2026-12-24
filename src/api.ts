@@ -185,7 +185,14 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const ceilings = query.getAll("through");
   const orders = query.getAll("order");
   const floors = query.getAll("from");
-  if ([limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
+  const totals = query.getAll("includeTotal");
+  const totalOption = totals[0] ?? "false";
+  if (totals.length > 1 || (totalOption !== "false" && totalOption !== "true")) {
+    sendJson(response, 400, { error: "includeTotal must be a single true or false value" });
+    return;
+  }
+  const includeTotal = totalOption === "true";
+  if (!includeTotal && [limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -226,12 +233,18 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through, order });
+  // Keep inserts through other connections outside both the count and page for this response.
+  const pageCeiling = includeTotal ? through ?? tasks.taskIdCeiling() : through;
+  if (includeTotal && pageCeiling !== undefined) {
+    pageHeaders["X-Total-Count"] = String(tasks.countInRange(from, pageCeiling));
+  }
+  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through: pageCeiling, order });
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
     const descending = order === "desc" ? "&order=desc" : "";
     const floor = floors.length === 0 ? "" : `&from=${from}`;
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}>; rel="next"`;
+    const count = includeTotal ? "&includeTotal=true" : "";
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}${count}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }

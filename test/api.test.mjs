@@ -526,3 +526,55 @@ test("task lower bounds reject invalid input and handle empty or open-ended rang
     assert.match((await invalid.json()).error, /^from must/);
   }
 });
+
+test("task totals count the pinned range before applying ascending or descending cursors", async () => {
+  for (const title of ["a", "b", "c", "d"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?from=2&through=4&limit=2&includeTotal=true&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-total-count"), "3");
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual((await first.json()).tasks.map(({ id }) => id), ids.slice(0, 2));
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("includeTotal"), "true");
+
+    const created = await postTask('{"title":"outside the range"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const next = await fetch(nextUrl);
+    assert.equal(next.status, 200);
+    assert.equal(next.headers.get("x-total-count"), "3");
+    assert.deepEqual((await next.json()).tasks.map(({ id }) => id), ids.slice(2));
+
+    const head = await fetch(nextUrl, { method: "HEAD", headers: { "If-None-Match": next.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("x-total-count"), "3");
+    assert.equal(await head.text(), "");
+  }
+  const pastEnd = await fetch(baseUrl + "/tasks?after=999&includeTotal=true");
+  assert.equal(pastEnd.headers.get("x-total-count"), "6");
+  assert.deepEqual(await pastEnd.json(), { tasks: [], nextAfter: null });
+});
+
+test("task totals are opt-in and validate the query parameter", async () => {
+  const empty = await fetch(baseUrl + "/tasks?includeTotal=true");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.headers.get("x-total-count"), "0");
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  const full = await fetch(baseUrl + "/tasks?includeTotal=false");
+  assert.equal(full.headers.get("x-total-count"), null);
+  assert.deepEqual(await full.json(), { tasks: [] });
+
+  for (const value of ["", "0", "yes", "TRUE", "true&includeTotal=false"]) {
+    const invalid = await fetch(baseUrl + "/tasks?includeTotal=" + value);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /^includeTotal must/);
+  }
+});

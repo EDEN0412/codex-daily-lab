@@ -52,6 +52,13 @@ export class TaskStore {
     return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
   }
 
+  countInRange(from: number, through: number): number {
+    const row = this.database.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE id >= ? AND id <= ?",
+    ).get(from, through) as { total: number };
+    return row.total;
+  }
+
   page({ after, from, limit, through, order }: TaskPageOptions): {
     tasks: Task[];
     nextAfter: number | null;

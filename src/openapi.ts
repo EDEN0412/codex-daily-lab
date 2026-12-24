@@ -12,6 +12,7 @@ const taskListHeaders = {
   ETag: header("TaskListETag"),
   Link: header("TaskListNextLink"),
   "X-Tasks-Through": header("TaskListThrough"),
+  "X-Total-Count": header("TaskListTotal"),
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
@@ -62,6 +63,12 @@ const ifNoneMatchParameter = {
 };
 const taskListParameters = [
   ifNoneMatchParameter,
+  {
+    name: "includeTotal",
+    in: "query",
+    description: "Set to true to return X-Total-Count and request a page (up to 50 tasks if limit is omitted).",
+    schema: { type: "boolean", default: false },
+  },
   {
     name: "limit",
     in: "query",
@@ -138,7 +145,7 @@ export const openApiDocument = {
       get: {
         operationId: "listTasks",
         summary: "List tasks by ID",
-        description: "Provide limit, after, from, through, or order to request a page. With none of these parameters, the response contains all tasks in ascending ID order without a cursor.",
+        description: "Provide limit, after, from, through, order, or includeTotal=true to request a page. Otherwise, the response contains all tasks in ascending ID order without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
@@ -452,6 +459,10 @@ export const openApiDocument = {
       TaskListThrough: {
         description: "Effective maximum ID when through is specified. Next-page links carry this value forward.",
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      },
+      TaskListTotal: {
+        description: "Total tasks in the inclusive ID range, ignoring after and limit. Present when includeTotal=true.",
+        schema: { type: "integer", minimum: 0 },
       },
       TaskListNextLink: {
         description: 'When a next page exists, a relative link with rel="next", resolved against the current request URL.',
