@@ -114,12 +114,21 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 手動でURLを組み立てる場合は、前ページの `nextAfter` とこの最大IDを `after` と `through` に渡してください。
 `through` のみを指定すると、1ページは最大50件です。
 
+新しいIDから順に取得するには `GET /tasks?order=desc&limit=20` を使います。
+最初のページでは `after` を省略し、続きは `Link` をたどるか、同じ `order=desc` と
+`after=<nextAfter>` を指定してください。降順では `after` より小さいIDを取得します。
+`order` だけを指定した場合の上限は50件です。
+
+`from` は取得する最小IDです。そのIDを含み、昇順と降順の両方で使えます。
+例えば `GET /tasks?from=10&through=30&order=desc` は、IDが10〜30のタスクを降順で返します。
+次ページのリンクにも `from` が引き継がれます。指定範囲にタスクがなければ空のページを返します。
+
 ### ページの総件数を取得
 
-`GET /tasks?limit=20&through=latest&includeTotal=true` は、固定した最大IDまでの総件数を
-`X-Total-Count` ヘッダーに返します。集計には現在のカーソル `after` や取得件数 `limit` を適用しません。
-次ページのリンクにも `includeTotal=true` が引き継がれます。ヘッダーはHEADと条件付きリクエストの
-`304` でも取得できます。総件数が必要なリクエストだけで指定できます。
+`GET /tasks?from=10&through=latest&includeTotal=true` は、指定したID範囲の総件数を
+`X-Total-Count` に返します。総件数には `after` や `limit` を適用しません。
+次ページのリンクに `includeTotal=true` が引き継がれ、HEADや本文なしの `304` でも総件数を取得できます。
+`through=latest` を初回に指定すると、続きのページにも確定した最大IDが引き継がれ、途中の新規登録は集計から外れます。
 
 ### 一覧に変更があったときだけ取得
 
@@ -230,6 +239,8 @@ curl -X POST http://127.0.0.1:3000/tasks/import \
 `GET /openapi.json` は、APIのエンドポイント、リクエスト・レスポンスの形式、エラーコード、
 ヘッダーを OpenAPI 3.1 のJSONで返します。`HEAD` でも仕様の取得可否を確認できます。
 APIクライアントやドキュメントツールに渡して利用できます。
+取得時の `ETag` を `If-None-Match` に指定すると、仕様が同じ場合は本文なしの `304` が返ります。
+`HEAD` でも同じ `ETag` が使え、通常の `200` 応答では `Content-Length` も確認できます。
 
 ```sh
 curl -f http://127.0.0.1:3000/openapi.json

@@ -16,6 +16,13 @@ const taskListHeaders = {
   "Cache-Control": header("TaskListCacheControl"),
 };
 const noStoreHeaders = { ...requestIdHeaders, "Cache-Control": header("NoStore") };
+const openApiCacheHeaders = {
+  ...requestIdHeaders,
+  ETag: { description: "Validator for the OpenAPI document", required: true, schema: { type: "string" } },
+  "Cache-Control": header("TaskListCacheControl"),
+};
+const openApiSuccessHeaders = { ...openApiCacheHeaders, "Content-Length": header("TaskListContentLength") };
+const openApiNotModified = { description: "OpenAPI document unchanged. No response body.", headers: openApiCacheHeaders };
 const exportHeaders = {
   ...requestIdHeaders,
   "Content-Disposition": header("ExportDisposition"),
@@ -48,20 +55,44 @@ const exportParameters = [
 ];
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
+const ifNoneMatchParameter = {
+  name: "If-None-Match",
+  in: "header",
+  description: "Previously received ETag values for this representation. A match returns 304.",
+  schema: { type: "string" },
+};
 const taskListParameters = [
+  ifNoneMatchParameter,
   {
-    name: "If-None-Match",
-    in: "header",
-    description: "Previously received ETag values for this representation. A match returns 304.",
-    schema: { type: "string" },
+    name: "includeTotal",
+    in: "query",
+    description: "Set to true to return X-Total-Count and request a page (up to 50 tasks if limit is omitted).",
+    schema: { type: "boolean", default: false },
   },
   {
     name: "limit",
     in: "query",
-    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 when after or through is set without limit.",
+    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 for a page request without limit.",
     schema: { type: "integer", minimum: 1, maximum: 100 },
   },
-  { $ref: "#/components/parameters/TaskAfter" },
+  {
+    name: "after",
+    in: "query",
+    description: "Exclusive cursor. Use nextAfter from the previous page. Returns IDs above the cursor in ascending order or below it in descending order.",
+    schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  },
+  {
+    name: "order",
+    in: "query",
+    description: "Sort a page by task ID. Omit after for the first descending page.",
+    schema: { type: "string", enum: ["asc", "desc"], default: "asc" },
+  },
+  {
+    name: "from",
+    in: "query",
+    description: "Inclusive minimum task ID in either sort order. Next-page links carry this value forward.",
+    schema: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+  },
   {
     name: "through",
     in: "query",
@@ -72,12 +103,6 @@ const taskListParameters = [
         { type: "string", const: "latest" },
       ],
     },
-  },
-  {
-    name: "includeTotal",
-    in: "query",
-    description: "Set to true to request X-Total-Count. Defaults to a 50-task page if limit is omitted.",
-    schema: { type: "boolean", default: false },
   },
 ];
 const taskListSuccessHeaders = { ...taskListHeaders, "Content-Length": header("TaskListContentLength") };
@@ -119,8 +144,8 @@ export const openApiDocument = {
     "/tasks": {
       get: {
         operationId: "listTasks",
-        summary: "List tasks in ascending ID order",
-        description: "Provide limit, after, through, or includeTotal=true to request a page. Otherwise the response contains all tasks without a cursor.",
+        summary: "List tasks by ID",
+        description: "Provide limit, after, from, through, order, or includeTotal=true to request a page. Otherwise, the response contains all tasks in ascending ID order without a cursor.",
         parameters: taskListParameters,
         responses: {
           "200": jsonResponse("Task list or a page with the next cursor", "TaskListResult", taskListSuccessHeaders),
@@ -241,12 +266,20 @@ export const openApiDocument = {
       get: {
         operationId: "getOpenApiDocument",
         summary: "Read the OpenAPI document",
-        responses: { "200": jsonResponse("OpenAPI 3.1 document", "OpenApiDocument") },
+        parameters: [ifNoneMatchParameter],
+        responses: {
+          "200": jsonResponse("OpenAPI 3.1 document", "OpenApiDocument", openApiSuccessHeaders),
+          "304": openApiNotModified,
+        },
       },
       head: {
         operationId: "getOpenApiHeaders",
         summary: "Get the OpenAPI document headers",
-        responses: { "200": { description: "JSON document headers without a response body", headers: requestIdHeaders } },
+        parameters: [ifNoneMatchParameter],
+        responses: {
+          "200": { description: "JSON document headers without a response body", headers: openApiSuccessHeaders },
+          "304": openApiNotModified,
+        },
       },
     },
   },
@@ -423,13 +456,13 @@ export const openApiDocument = {
         description: "Present when the request uses an idempotency key",
         schema: { type: "string", enum: ["true", "false"] },
       },
-      TaskListTotal: {
-        description: "Total tasks in the requested range before applying after and limit. Present when includeTotal=true.",
-        schema: { type: "integer", minimum: 0 },
-      },
       TaskListThrough: {
         description: "Effective maximum ID when through is specified. Next-page links carry this value forward.",
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      },
+      TaskListTotal: {
+        description: "Total tasks in the inclusive ID range, ignoring after and limit. Present when includeTotal=true.",
+        schema: { type: "integer", minimum: 0 },
       },
       TaskListNextLink: {
         description: 'When a next page exists, a relative link with rel="next", resolved against the current request URL.',

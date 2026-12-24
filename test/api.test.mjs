@@ -418,42 +418,156 @@ test("task pagination validates ceilings and allows zero or an empty range", asy
   }
 });
 
-test("opt-in task totals stay fixed across pinned pages after additional writes", async () => {
-  for (const title of ["a", "b", "c"]) {
-    const created = await postTask(JSON.stringify({ title }));
-    await created.json();
+test("descending pages retain the direction and pinned ceiling in next links and conditional responses", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const response = await postTask(JSON.stringify({ title }));
+    assert.equal(response.status, 201);
+    await response.json();
   }
-  const firstUrl = baseUrl + "/tasks?limit=2&through=latest&includeTotal=true";
-  const first = await fetch(firstUrl);
+
+  const url = baseUrl + "/tasks?limit=2&order=desc&through=latest";
+  const first = await fetch(url);
   assert.equal(first.status, 200);
-  assert.equal(first.headers.get("x-total-count"), "3");
+  assert.equal(first.headers.get("x-tasks-through"), "3");
   const link = first.headers.get("link");
-  assert.equal(link, '<?limit=2&after=2&through=3&includeTotal=true>; rel="next"');
-  assert.equal((await first.json()).tasks.length, 2);
+  assert.equal(link, '<?limit=2&after=2&through=3&order=desc>; rel="next"');
+  assert.deepEqual(await first.json(), {
+    tasks: [{ id: 3, title: "third" }, { id: 2, title: "second" }],
+    nextAfter: 2,
+  });
 
-  await (await postTask('{"title":"late"}')).json();
   const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
-  const nextUrl = new URL(target, firstUrl);
-  const next = await fetch(nextUrl);
-  assert.equal(next.headers.get("x-total-count"), "3");
-  assert.deepEqual(await next.json(), { tasks: [{ id: 3, title: "c" }], nextAfter: null });
+  const next = await fetch(new URL(target, url));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 1, title: "first" }], nextAfter: null });
 
-  const head = await fetch(nextUrl, { method: "HEAD", headers: { "If-None-Match": next.headers.get("etag") } });
+  const head = await fetch(url, {
+    method: "HEAD",
+    headers: { "If-None-Match": first.headers.get("etag") },
+  });
   assert.equal(head.status, 304);
-  assert.equal(head.headers.get("x-total-count"), "3");
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(head.headers.get("x-tasks-through"), "3");
   assert.equal(await head.text(), "");
-
-  const live = await fetch(baseUrl + "/tasks?after=999&includeTotal=true", { method: "HEAD" });
-  assert.equal(live.status, 200);
-  assert.equal(live.headers.get("x-total-count"), "4");
-  assert.equal(await live.text(), "");
 });
 
-test("task totals are optional and reject invalid or duplicate options", async () => {
+test("task order alone requests a page and validates the direction and cursor boundary", async () => {
+  const created = await postTask('{"title":"task"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  for (const order of ["asc", "desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { tasks: [task], nextAfter: null });
+  }
+  const empty = await fetch(baseUrl + "/tasks?order=desc&after=0");
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  for (const order of ["", "DESC", "newest", "asc&order=desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /^order must/);
+  }
+});
+
+test("task ID ranges stay inclusive and bounded when following links in either direction", async () => {
+  for (const title of ["one", "two", "three", "four"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?limit=2&from=2&through=4&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    const page = await first.json();
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual(page.tasks.map(({ id }) => id), ids.slice(0, 2));
+    assert.equal(page.nextAfter, 3);
+
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("from"), "2");
+    assert.equal(nextUrl.searchParams.get("through"), "4");
+    const head = await fetch(url, { method: "HEAD", headers: { "If-None-Match": first.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("link"), link);
+
+    const created = await postTask('{"title":"added between pages"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const last = await fetch(nextUrl);
+    assert.equal(last.status, 200);
+    assert.equal(last.headers.get("link"), null);
+    const lastPage = await last.json();
+    assert.deepEqual(lastPage.tasks.map(({ id }) => id), ids.slice(2));
+    assert.equal(lastPage.nextAfter, null);
+  }
+});
+
+test("task lower bounds reject invalid input and handle empty or open-ended ranges", async () => {
+  const created = await postTask('{"title":"first"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  const openEnded = await fetch(baseUrl + "/tasks?from=1");
+  assert.equal(openEnded.status, 200);
+  assert.deepEqual(await openEnded.json(), { tasks: [task], nextAfter: null });
+  for (const query of ["from=2&through=1", "from=2&order=desc&after=2", "from=9007199254740991"]) {
+    const empty = await fetch(baseUrl + "/tasks?" + query);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  }
+  for (const from of ["", "0", "-1", "01", "1.5", "9007199254740992", "1&from=2"]) {
+    const invalid = await fetch(baseUrl + "/tasks?from=" + from);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /^from must/);
+  }
+});
+
+test("task totals count the pinned range before applying ascending or descending cursors", async () => {
+  for (const title of ["a", "b", "c", "d"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?from=2&through=4&limit=2&includeTotal=true&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-total-count"), "3");
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual((await first.json()).tasks.map(({ id }) => id), ids.slice(0, 2));
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("includeTotal"), "true");
+
+    const created = await postTask('{"title":"outside the range"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const next = await fetch(nextUrl);
+    assert.equal(next.status, 200);
+    assert.equal(next.headers.get("x-total-count"), "3");
+    assert.deepEqual((await next.json()).tasks.map(({ id }) => id), ids.slice(2));
+
+    const head = await fetch(nextUrl, { method: "HEAD", headers: { "If-None-Match": next.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("x-total-count"), "3");
+    assert.equal(await head.text(), "");
+  }
+  const pastEnd = await fetch(baseUrl + "/tasks?after=999&includeTotal=true");
+  assert.equal(pastEnd.headers.get("x-total-count"), "6");
+  assert.deepEqual(await pastEnd.json(), { tasks: [], nextAfter: null });
+});
+
+test("task totals are opt-in and validate the query parameter", async () => {
   const empty = await fetch(baseUrl + "/tasks?includeTotal=true");
+  assert.equal(empty.status, 200);
   assert.equal(empty.headers.get("x-total-count"), "0");
   assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
-
   const full = await fetch(baseUrl + "/tasks?includeTotal=false");
   assert.equal(full.headers.get("x-total-count"), null);
   assert.deepEqual(await full.json(), { tasks: [] });

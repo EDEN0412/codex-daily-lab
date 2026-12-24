@@ -14,6 +14,8 @@ import type { Task } from "./task-store.js";
 const maxBodyBytes = 4096;
 const maxBatchBodyBytes = 32 * 1024;
 const maxBatchItems = 50;
+const openApiBody = JSON.stringify(openApiDocument);
+const openApiETag = jsonETag(openApiBody);
 
 function* taskExportLines(tasks: Iterable<Task>): Generator<string> {
   for (const task of tasks) {
@@ -122,7 +124,11 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
-function matchesTaskListTag(header: string | undefined, etag: string): boolean {
+function jsonETag(body: string): string {
+  return '"' + createHash("sha256").update(body).digest("hex") + '"';
+}
+
+function matchesETag(header: string | undefined, etag: string): boolean {
   const value = header?.trim() ?? "";
   if (value === "*") {
     return true;
@@ -141,16 +147,15 @@ function matchesTaskListTag(header: string | undefined, etag: string): boolean {
   return matched;
 }
 
-function sendTaskList(
+function sendRevalidatableJson(
   request: IncomingMessage,
   response: ServerResponse,
-  result: { tasks: Task[] },
-  pageHeaders: Record<string, string> = {},
+  body: string,
+  etag: string,
+  extraHeaders: Record<string, string> = {},
 ): void {
-  const body = JSON.stringify(result);
-  const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
-  const headers = { ...pageHeaders, ETag: etag, "Cache-Control": "private, no-cache" };
-  if (matchesTaskListTag(request.headers["if-none-match"], etag)) {
+  const headers = { ...extraHeaders, ETag: etag, "Cache-Control": "private, no-cache" };
+  if (matchesETag(request.headers["if-none-match"], etag)) {
     response.writeHead(304, headers);
     response.end();
     return;
@@ -163,11 +168,23 @@ function sendTaskList(
   response.end(request.method === "HEAD" ? undefined : body);
 }
 
+function sendTaskList(
+  request: IncomingMessage,
+  response: ServerResponse,
+  result: { tasks: Task[] },
+  pageHeaders?: Record<string, string>,
+): void {
+  const body = JSON.stringify(result);
+  sendRevalidatableJson(request, response, body, jsonETag(body), pageHeaders);
+}
+
 function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
   const query = queryParameters(request);
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   const ceilings = query.getAll("through");
+  const orders = query.getAll("order");
+  const floors = query.getAll("from");
   const totals = query.getAll("includeTotal");
   const totalOption = totals[0] ?? "false";
   if (totals.length > 1 || (totalOption !== "false" && totalOption !== "true")) {
@@ -175,7 +192,7 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     return;
   }
   const includeTotal = totalOption === "true";
-  if (limits.length === 0 && cursors.length === 0 && ceilings.length === 0 && !includeTotal) {
+  if (!includeTotal && [limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
@@ -189,6 +206,16 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   const after = parseTaskId(cursors);
   if (after === undefined) {
     sendJson(response, 400, { error: invalidAfter });
+    return;
+  }
+  const from = floors.length === 0 ? 1 : parseTaskId(floors);
+  if (from === undefined || from === 0) {
+    sendJson(response, 400, { error: "from must be a single positive safe integer" });
+    return;
+  }
+  const order = orders[0] ?? "asc";
+  if (orders.length > 1 || (order !== "asc" && order !== "desc")) {
+    sendJson(response, 400, { error: "order must be asc or desc and may only be specified once" });
     return;
   }
 
@@ -206,16 +233,18 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  // Use the same upper bound for the count and page, even if another connection inserts a task.
-  const pageCeiling = through ?? (includeTotal ? tasks.taskIdCeiling() : undefined);
+  // Keep inserts through other connections outside both the count and page for this response.
+  const pageCeiling = includeTotal ? through ?? tasks.taskIdCeiling() : through;
   if (includeTotal && pageCeiling !== undefined) {
-    pageHeaders["X-Total-Count"] = String(tasks.countThrough(pageCeiling));
+    pageHeaders["X-Total-Count"] = String(tasks.countInRange(from, pageCeiling));
   }
-  const page = tasks.page(after, limit, pageCeiling);
+  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through: pageCeiling, order });
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
-    const countOption = includeTotal ? "&includeTotal=true" : "";
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${countOption}>; rel="next"`;
+    const descending = order === "desc" ? "&order=desc" : "";
+    const floor = floors.length === 0 ? "" : `&from=${from}`;
+    const count = includeTotal ? "&includeTotal=true" : "";
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}${count}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }
@@ -493,7 +522,7 @@ export function createApi(databasePath = ":memory:") {
 
     if (path === "/openapi.json") {
       if (request.method === "GET" || request.method === "HEAD") {
-        sendJson(response, 200, openApiDocument);
+        sendRevalidatableJson(request, response, openApiBody, openApiETag);
       } else {
         sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
       }

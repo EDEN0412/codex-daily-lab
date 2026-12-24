@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import { test } from "node:test";
 import { createApi } from "../dist/api.js";
@@ -85,6 +86,8 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/metrics", status: 200 },
     { path: "/metrics", method: "HEAD", status: 200 },
     { path: "/openapi.json", method: "HEAD", status: 200 },
+    { path: "/openapi.json", ifNoneMatch: "*", status: 304 },
+    { path: "/openapi.json", method: "HEAD", ifNoneMatch: "*", status: 304 },
     { path: "/tasks", method: "POST", body: '{"title":"First"}', status: 201, key: "one" },
     { path: "/tasks", method: "POST", body: '{"title":"Different"}', status: 409, key: "one" },
     { path: "/tasks", method: "POST", body: '{"title":""}', status: 400 },
@@ -124,6 +127,31 @@ test("documented response codes, content types and headers match live HTTP respo
     } else {
       assert.equal(await actual.text(), "");
     }
+  }
+});
+
+test("OpenAPI GET and HEAD share a validator and revalidate the same document", async (t) => {
+  const request = await setup(t);
+  const path = "/openapi.json";
+  const initial = await request(path);
+  const etag = initial.headers.get("etag");
+  const body = await initial.text();
+  assert.match(etag, /^"[^"]+"$/);
+  assert.equal(initial.headers.get("content-length"), String(Buffer.byteLength(body)));
+
+  for (const method of ["GET", "HEAD"]) {
+    const match = await request(path, { method, headers: { "If-None-Match": `"stale", W/${etag}` } });
+    assert.equal(match.status, 304);
+    assert.equal(match.headers.get("etag"), etag);
+    assert.equal(match.headers.get("cache-control"), "private, no-cache");
+    assert.equal(await match.text(), "");
+
+    const miss = await request(path, { method, headers: { "If-None-Match": '"stale"' } });
+    assert.equal(miss.status, 200);
+    for (const name of ["content-type", "content-length", "etag", "cache-control"]) {
+      assert.equal(miss.headers.get(name), initial.headers.get(name));
+    }
+    assert.equal(await miss.text(), method === "GET" ? body : "");
   }
 });
 

@@ -15,6 +15,14 @@ interface TaskRow {
   title_json: string;
 }
 
+interface TaskPageOptions {
+  after?: number;
+  from: number;
+  limit: number;
+  through?: number;
+  order: "asc" | "desc";
+}
+
 function toTask(row: TaskRow): Task {
   return { id: row.id, title: JSON.parse(row.title_json) as string };
 }
@@ -44,15 +52,25 @@ export class TaskStore {
     return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
   }
 
-  countThrough(through: number): number {
-    const row = this.database.prepare("SELECT COUNT(*) AS total FROM tasks WHERE id > 0 AND id <= ?").get(through);
-    return row?.total as number;
+  countInRange(from: number, through: number): number {
+    const row = this.database.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE id >= ? AND id <= ?",
+    ).get(from, through) as { total: number };
+    return row.total;
   }
 
-  page(after: number, limit: number, through?: number): { tasks: Task[]; nextAfter: number | null } {
-    const rows = this.database.prepare(
-      "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
-    ).all(after, through ?? maximumSqliteId, limit + 1) as unknown as TaskRow[];
+  page({ after, from, limit, through, order }: TaskPageOptions): {
+    tasks: Task[];
+    nextAfter: number | null;
+  } {
+    const descendingCeiling = after === undefined ? through ?? maximumSqliteId : Math.min(through ?? after, after - 1);
+    const rows = (order === "desc"
+      ? this.database.prepare(
+        "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id DESC LIMIT ?",
+      ).all(from, descendingCeiling, limit + 1)
+      : this.database.prepare(
+        "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
+      ).all(Math.max(after ?? 0, from - 1), through ?? maximumSqliteId, limit + 1)) as unknown as TaskRow[];
     return {
       tasks: rows.slice(0, limit).map(toTask),
       nextAfter: rows.length > limit ? rows[limit - 1].id : null,
