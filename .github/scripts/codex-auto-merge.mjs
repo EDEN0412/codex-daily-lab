@@ -1,3 +1,4 @@
+import console from "node:console";
 import { readFile, appendFile } from "node:fs/promises";
 import process from "node:process";
 
@@ -61,7 +62,9 @@ export async function autoMerge({ run, repository, mainSha, request }) {
   }
 
   if (!canMerge(pr)) {
-    return skipped("GitHub does not report a clean, mergeable PR.");
+    return skipped(pr.mergeable === null
+      ? "GitHub has not finished calculating whether the PR can merge."
+      : "GitHub does not report a clean, mergeable PR.");
   }
 
   let inspectedFiles = 0;
@@ -152,6 +155,8 @@ async function main() {
     const repoUrl = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}`;
     const detail = result.reason ??
       `[PR #${result.number}](${repoUrl}/pull/${result.number}) → [\`${result.sha}\`](${repoUrl}/commit/${result.sha})`;
+    const logDetail = result.reason ?? `PR #${result.number} → ${result.sha}`;
+    console.log(`Codex auto-merge: ${result.outcome} — ${logDetail}`);
     await appendFile(GITHUB_STEP_SUMMARY, `## ${result.outcome}\n\n${detail}\n`);
   } catch (error) {
     await appendFile(GITHUB_STEP_SUMMARY, `## Auto-merge error\n\n${error.message}\n`);

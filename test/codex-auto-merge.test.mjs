@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
+import { fileURLToPath, URL } from "node:url";
+import { promisify } from "node:util";
 import { autoMerge } from "../.github/scripts/codex-auto-merge.mjs";
 
 function fixture() {
@@ -121,3 +128,32 @@ for (const status of [403, 405, 409]) {
     assert.equal(f.writes.length, 1);
   });
 }
+
+test("reports pending mergeability as a skip without attempting a merge", async () => {
+  const f = fixture();
+  f.pr.mergeable = null;
+  assert.deepEqual(await f.execute(), {
+    outcome: "Skipped",
+    reason: "GitHub has not finished calculating whether the PR can merge.",
+  });
+  assert.deepEqual(f.writes, []);
+});
+
+test("the workflow CLI records the same skip reason in its logs and step summary", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-auto-merge-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const eventPath = join(dir, "event.json");
+  const summaryPath = join(dir, "summary.md");
+  await writeFile(eventPath, JSON.stringify({
+    workflow_run: { event: "push" },
+    repository: { id: 1 },
+  }));
+
+  const script = fileURLToPath(new URL("../.github/scripts/codex-auto-merge.mjs", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [script], {
+    env: { ...process.env, GITHUB_EVENT_PATH: eventPath, GITHUB_STEP_SUMMARY: summaryPath },
+  });
+  const reason = "The event is not a successful CI run for a dedicated branch.";
+  assert.ok(stdout.includes(`Codex auto-merge: Skipped — ${reason}`));
+  assert.equal(await readFile(summaryPath, "utf8"), `## Skipped\n\n${reason}\n`);
+});
