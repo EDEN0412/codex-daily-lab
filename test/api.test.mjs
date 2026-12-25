@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { afterEach, beforeEach, test } from "node:test";
+import { URL } from "node:url";
 import { createApi } from "../dist/api.js";
 
 let server;
@@ -185,11 +186,48 @@ test("task search rejects invalid and repeated query parameters", async () => {
   }
 });
 
-test("task search rejects writes and advertises GET", async () => {
+test("task search rejects writes and advertises GET and HEAD", async () => {
   const response = await fetch(`${baseUrl}/tasks/search`, { method: "POST" });
   assert.equal(response.status, 405);
-  assert.equal(response.headers.get("allow"), "GET");
+  assert.equal(response.headers.get("allow"), "GET, HEAD");
   assert.deepEqual(await response.json(), { error: "Method not allowed" });
+});
+
+test("descending search retains the literal query, ID range, and matching count across pages", async () => {
+  for (const title of ["Café & 100%", "CAFÉ & 100%", "Café & 100", "Cafe\u0301 & 100%", "Café & 100%"]) {
+    const response = await postTask(JSON.stringify({ title }));
+    assert.equal(response.status, 201);
+    await response.json();
+  }
+  const url = `${baseUrl}/tasks/search?q=CAF%C3%89%20%26%20100%25&order=desc&from=2&through=4&limit=1&includeTotal=true`;
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-total-count"), "2");
+  assert.deepEqual(await first.json(), { tasks: [{ id: 4, title: "Cafe\u0301 & 100%" }], nextAfter: 4 });
+
+  const link = first.headers.get("link");
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const next = await fetch(new URL(target, url));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("x-total-count"), "2");
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 2, title: "CAFÉ & 100%" }], nextAfter: null });
+
+  const head = await fetch(url, { method: "HEAD", headers: { "If-None-Match": first.headers.get("etag") } });
+  assert.equal(head.status, 304);
+  assert.equal(head.headers.get("x-total-count"), "2");
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(await head.text(), "");
+});
+
+test("search can match an embedded null character in a stored title", async () => {
+  const title = "before\u0000after";
+  const created = await postTask(JSON.stringify({ title }));
+  const task = await created.json();
+  const response = await fetch(`${baseUrl}/tasks/search?q=%00&includeTotal=true`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-total-count"), "1");
+  assert.deepEqual(await response.json(), { tasks: [task], nextAfter: null });
 });
 
 test("unknown routes return 404", async () => {
@@ -199,10 +237,441 @@ test("unknown routes return 404", async () => {
 });
 
 test("unsupported methods return 405 and describe the allowed methods", async () => {
-  for (const [path, allowed] of [["/health", "GET"], ["/tasks", "GET, POST"]]) {
+  for (const [path, allowed] of [["/health", "GET"], ["/tasks", "GET, HEAD, POST"]]) {
     const response = await fetch(`${baseUrl}${path}`, { method: "PATCH" });
     assert.equal(response.status, 405);
     assert.equal(response.headers.get("allow"), allowed);
     assert.deepEqual(await response.json(), { error: "Method not allowed" });
+  }
+});
+
+test("task pagination returns ascending pages and keeps the unpaginated response", async () => {
+  const tasks = Array.from({ length: 5 }, (_, index) => ({
+    id: index + 1, title: `Task ${index + 1}`,
+  }));
+  const seed = await fetch(baseUrl + "/tasks/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tasks: tasks.map(({ title }) => ({ title })) }),
+  });
+  assert.equal(seed.status, 201);
+  await seed.json();
+
+  const list = async (query) => {
+    const response = await fetch(baseUrl + "/tasks" + query);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const first = await list("?limit=2");
+  assert.deepEqual(first, { tasks: tasks.slice(0, 2), nextAfter: 2 });
+  const second = await list(`?limit=2&after=${first.nextAfter}`);
+  assert.deepEqual(second, { tasks: tasks.slice(2, 4), nextAfter: 4 });
+  assert.deepEqual(await list(`?limit=2&after=${second.nextAfter}`), {
+    tasks: tasks.slice(4), nextAfter: null,
+  });
+  assert.deepEqual(await list("?after=3&limit=2"), { tasks: tasks.slice(3), nextAfter: null });
+  assert.deepEqual(await list("?after=9007199254740991"), { tasks: [], nextAfter: null });
+  assert.deepEqual(await list("?ignored=1"), { tasks });
+});
+
+test("after alone uses a 50-task page and limit permits at most 100", async () => {
+  for (let batch = 0; batch < 2; batch++) {
+    const response = await fetch(baseUrl + "/tasks/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tasks: Array.from({ length: 50 }, () => ({ title: "Task" })) }),
+    });
+    assert.equal(response.status, 201);
+    await response.json();
+  }
+
+  const byCursor = await fetch(baseUrl + "/tasks?after=0");
+  assert.equal(byCursor.status, 200);
+  const first = await byCursor.json();
+  assert.equal(first.tasks.length, 50);
+  assert.equal(first.nextAfter, 50);
+
+  const maxLimit = await fetch(baseUrl + "/tasks?limit=100");
+  assert.equal(maxLimit.status, 200);
+  const page = await maxLimit.json();
+  assert.equal(page.tasks.length, 100);
+  assert.equal(page.nextAfter, null);
+});
+
+test("invalid and duplicate pagination parameters return 400", async () => {
+  const invalid = {
+    limit: ["0", "101", "-1", "1.5", "1e1", "", "01", "1%0A", "1&limit=1"],
+    after: ["-1", "1.5", "1e2", "", "+1", "9007199254740992", "2&after=3"],
+  };
+  for (const [name, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      const response = await fetch(`${baseUrl}/tasks?${name}=${value}`);
+      assert.equal(response.status, 400, `${name}=${value}`);
+      assert.match((await response.json()).error, new RegExp(`^${name} must`));
+    }
+  }
+});
+
+test("task lists revalidate with matching tags and return the updated list after a write", async () => {
+  const url = baseUrl + "/tasks";
+  const initial = await fetch(url);
+  assert.equal(initial.status, 200);
+  const etag = initial.headers.get("etag");
+  assert.match(etag, /^"[a-f0-9]{64}"$/);
+  assert.equal(initial.headers.get("cache-control"), "private, no-cache");
+  assert.deepEqual(await initial.json(), { tasks: [] });
+
+  for (const candidate of [etag, 'W/' + etag, '"other,tag", W/' + etag, "*"]) {
+    const response = await fetch(url, { headers: { "If-None-Match": candidate } });
+    assert.equal(response.status, 304);
+    assert.equal(response.headers.get("etag"), etag);
+    assert.equal(response.headers.get("cache-control"), "private, no-cache");
+    assert.equal(await response.text(), "");
+  }
+
+  const malformed = await fetch(url, { headers: { "If-None-Match": etag + ", malformed" } });
+  assert.equal(malformed.status, 200);
+  await malformed.json();
+  const created = await postTask('{"title":"New task"}');
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get("etag"), null);
+  const task = await created.json();
+  const updated = await fetch(url, { headers: { "If-None-Match": etag } });
+  assert.equal(updated.status, 200);
+  assert.notEqual(updated.headers.get("etag"), etag);
+  assert.deepEqual(await updated.json(), { tasks: [task] });
+});
+
+test("task page validators only change when that page's response changes", async () => {
+  for (const title of ["first", "second"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const firstUrl = baseUrl + "/tasks?limit=1";
+  const lastUrl = baseUrl + "/tasks?limit=1&after=1";
+  const first = await fetch(firstUrl);
+  const last = await fetch(lastUrl);
+  const firstTag = first.headers.get("etag");
+  const lastTag = last.headers.get("etag");
+  assert.notEqual(firstTag, lastTag);
+  assert.equal((await first.json()).nextAfter, 1);
+  assert.equal((await last.json()).nextAfter, null);
+
+  const created = await postTask('{"title":"third"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  const unchanged = await fetch(firstUrl, { headers: { "If-None-Match": firstTag } });
+  assert.equal(unchanged.status, 304);
+  const changed = await fetch(lastUrl, { headers: { "If-None-Match": lastTag } });
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get("etag"), lastTag);
+  assert.equal((await changed.json()).nextAfter, 2);
+  const invalid = await fetch(baseUrl + "/tasks?limit=0", { headers: { "If-None-Match": "*" } });
+  assert.equal(invalid.status, 400);
+  await invalid.json();
+});
+
+test("HEAD /tasks returns the GET headers for full lists and pages without a body", async () => {
+  for (const title of ["確認する", "レビュー 🚀"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+  for (const query of ["", "?limit=1", "?limit=1&after=1"]) {
+    const url = baseUrl + "/tasks" + query;
+    const get = await fetch(url);
+    const bytes = (await get.arrayBuffer()).byteLength;
+    assert.equal(get.headers.get("content-length"), String(bytes));
+    const head = await fetch(url, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    for (const name of ["content-type", "content-length", "cache-control", "etag"]) {
+      assert.ok(get.headers.has(name));
+      assert.equal(head.headers.get(name), get.headers.get(name));
+    }
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  }
+});
+
+test("conditional HEAD mirrors task-list validation and 304 responses", async () => {
+  const url = baseUrl + "/tasks?limit=1";
+  const initial = await fetch(url, { method: "HEAD" });
+  const headers = { "If-None-Match": initial.headers.get("etag") };
+  const unchanged = await fetch(url, { method: "HEAD", headers });
+  assert.equal(unchanged.status, 304);
+  assert.equal(unchanged.headers.get("etag"), headers["If-None-Match"]);
+  assert.equal(unchanged.headers.get("content-length"), null);
+  assert.equal(await unchanged.text(), "");
+
+  const created = await postTask('{"title":"New task"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  const updated = await fetch(url, { method: "HEAD", headers });
+  assert.equal(updated.status, 200);
+  assert.notEqual(updated.headers.get("etag"), headers["If-None-Match"]);
+  assert.equal(await updated.text(), "");
+
+  const invalid = await fetch(baseUrl + "/tasks?after=-1", {
+    method: "HEAD",
+    headers: { "If-None-Match": "*" },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(await invalid.text(), "");
+});
+
+test("paginated tasks expose a next link on GET, HEAD, and 304", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const firstUrl = baseUrl + "/tasks?limit=2";
+  const first = await fetch(firstUrl);
+  const link = first.headers.get("link");
+  assert.equal(link, '<?limit=2&after=2>; rel="next"');
+  assert.deepEqual(await first.json(), {
+    tasks: [{ id: 1, title: "first" }, { id: 2, title: "second" }],
+    nextAfter: 2,
+  });
+
+  const head = await fetch(firstUrl, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(await head.text(), "");
+
+  for (const method of ["GET", "HEAD"]) {
+    const cached = await fetch(firstUrl, { method, headers: { "If-None-Match": first.headers.get("etag") } });
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers.get("link"), link);
+    assert.equal(await cached.text(), "");
+  }
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const next = await fetch(new URL(target, firstUrl));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 3, title: "third" }], nextAfter: null });
+
+  const full = await fetch(baseUrl + "/tasks");
+  assert.equal(full.headers.get("link"), null);
+  assert.equal((await full.json()).tasks.length, 3);
+});
+
+test("pinned task pagination excludes later inserts and preserves its ceiling in next links", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const firstUrl = baseUrl + "/tasks?limit=2&through=latest";
+  const first = await fetch(firstUrl);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-tasks-through"), "3");
+  const link = first.headers.get("link");
+  assert.equal(link, '<?limit=2&after=2&through=3>; rel="next"');
+  assert.equal((await first.json()).nextAfter, 2);
+
+  const created = await postTask('{"title":"late"}');
+  assert.equal(created.status, 201);
+  await created.json();
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const nextUrl = new URL(target, firstUrl);
+  const next = await fetch(nextUrl);
+  assert.equal(next.headers.get("x-tasks-through"), "3");
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 3, title: "third" }], nextAfter: null });
+
+  const head = await fetch(nextUrl, { method: "HEAD", headers: { "If-None-Match": next.headers.get("etag") } });
+  assert.equal(head.status, 304);
+  assert.equal(head.headers.get("x-tasks-through"), "3");
+  assert.equal(await head.text(), "");
+
+  const live = await fetch(baseUrl + "/tasks?after=2");
+  assert.equal(live.headers.get("x-tasks-through"), null);
+  assert.deepEqual((await live.json()).tasks.map(({ id }) => id), [3, 4]);
+});
+
+test("task pagination validates ceilings and allows zero or an empty range", async () => {
+  const empty = await fetch(baseUrl + "/tasks?through=latest");
+  assert.equal(empty.headers.get("x-tasks-through"), "0");
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+
+  const created = await postTask('{"title":"task"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  for (const query of ["through=0", "after=1&through=1"]) {
+    const response = await fetch(baseUrl + "/tasks?" + query);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { tasks: [], nextAfter: null });
+  }
+  for (const through of ["", "-1", "1.5", "01", "9007199254740992", "latest&through=1"]) {
+    const response = await fetch(baseUrl + "/tasks?through=" + through);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /^through must/);
+  }
+});
+
+test("descending pages retain the direction and pinned ceiling in next links and conditional responses", async () => {
+  for (const title of ["first", "second", "third"]) {
+    const response = await postTask(JSON.stringify({ title }));
+    assert.equal(response.status, 201);
+    await response.json();
+  }
+
+  const url = baseUrl + "/tasks?limit=2&order=desc&through=latest";
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-tasks-through"), "3");
+  const link = first.headers.get("link");
+  assert.equal(link, '<?limit=2&after=2&through=3&order=desc>; rel="next"');
+  assert.deepEqual(await first.json(), {
+    tasks: [{ id: 3, title: "third" }, { id: 2, title: "second" }],
+    nextAfter: 2,
+  });
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const next = await fetch(new URL(target, url));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("link"), null);
+  assert.deepEqual(await next.json(), { tasks: [{ id: 1, title: "first" }], nextAfter: null });
+
+  const head = await fetch(url, {
+    method: "HEAD",
+    headers: { "If-None-Match": first.headers.get("etag") },
+  });
+  assert.equal(head.status, 304);
+  assert.equal(head.headers.get("link"), link);
+  assert.equal(head.headers.get("x-tasks-through"), "3");
+  assert.equal(await head.text(), "");
+});
+
+test("task order alone requests a page and validates the direction and cursor boundary", async () => {
+  const created = await postTask('{"title":"task"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  for (const order of ["asc", "desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { tasks: [task], nextAfter: null });
+  }
+  const empty = await fetch(baseUrl + "/tasks?order=desc&after=0");
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  for (const order of ["", "DESC", "newest", "asc&order=desc"]) {
+    const response = await fetch(baseUrl + "/tasks?order=" + order);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /^order must/);
+  }
+});
+
+test("task ID ranges stay inclusive and bounded when following links in either direction", async () => {
+  for (const title of ["one", "two", "three", "four"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?limit=2&from=2&through=4&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    const page = await first.json();
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual(page.tasks.map(({ id }) => id), ids.slice(0, 2));
+    assert.equal(page.nextAfter, 3);
+
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("from"), "2");
+    assert.equal(nextUrl.searchParams.get("through"), "4");
+    const head = await fetch(url, { method: "HEAD", headers: { "If-None-Match": first.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("link"), link);
+
+    const created = await postTask('{"title":"added between pages"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const last = await fetch(nextUrl);
+    assert.equal(last.status, 200);
+    assert.equal(last.headers.get("link"), null);
+    const lastPage = await last.json();
+    assert.deepEqual(lastPage.tasks.map(({ id }) => id), ids.slice(2));
+    assert.equal(lastPage.nextAfter, null);
+  }
+});
+
+test("task lower bounds reject invalid input and handle empty or open-ended ranges", async () => {
+  const created = await postTask('{"title":"first"}');
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  const openEnded = await fetch(baseUrl + "/tasks?from=1");
+  assert.equal(openEnded.status, 200);
+  assert.deepEqual(await openEnded.json(), { tasks: [task], nextAfter: null });
+  for (const query of ["from=2&through=1", "from=2&order=desc&after=2", "from=9007199254740991"]) {
+    const empty = await fetch(baseUrl + "/tasks?" + query);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  }
+  for (const from of ["", "0", "-1", "01", "1.5", "9007199254740992", "1&from=2"]) {
+    const invalid = await fetch(baseUrl + "/tasks?from=" + from);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /^from must/);
+  }
+});
+
+test("task totals count the pinned range before applying ascending or descending cursors", async () => {
+  for (const title of ["a", "b", "c", "d"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+  for (const order of ["asc", "desc"]) {
+    const url = baseUrl + "/tasks?from=2&through=4&limit=2&includeTotal=true&order=" + order;
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-total-count"), "3");
+    const ids = order === "asc" ? [2, 3, 4] : [4, 3, 2];
+    assert.deepEqual((await first.json()).tasks.map(({ id }) => id), ids.slice(0, 2));
+    const link = first.headers.get("link");
+    const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+    const nextUrl = new URL(target, url);
+    assert.equal(nextUrl.searchParams.get("includeTotal"), "true");
+
+    const created = await postTask('{"title":"outside the range"}');
+    assert.equal(created.status, 201);
+    await created.json();
+    const next = await fetch(nextUrl);
+    assert.equal(next.status, 200);
+    assert.equal(next.headers.get("x-total-count"), "3");
+    assert.deepEqual((await next.json()).tasks.map(({ id }) => id), ids.slice(2));
+
+    const head = await fetch(nextUrl, { method: "HEAD", headers: { "If-None-Match": next.headers.get("etag") } });
+    assert.equal(head.status, 304);
+    assert.equal(head.headers.get("x-total-count"), "3");
+    assert.equal(await head.text(), "");
+  }
+  const pastEnd = await fetch(baseUrl + "/tasks?after=999&includeTotal=true");
+  assert.equal(pastEnd.headers.get("x-total-count"), "6");
+  assert.deepEqual(await pastEnd.json(), { tasks: [], nextAfter: null });
+});
+
+test("task totals are opt-in and validate the query parameter", async () => {
+  const empty = await fetch(baseUrl + "/tasks?includeTotal=true");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.headers.get("x-total-count"), "0");
+  assert.deepEqual(await empty.json(), { tasks: [], nextAfter: null });
+  const full = await fetch(baseUrl + "/tasks?includeTotal=false");
+  assert.equal(full.headers.get("x-total-count"), null);
+  assert.deepEqual(await full.json(), { tasks: [] });
+
+  for (const value of ["", "0", "yes", "TRUE", "true&includeTotal=false"]) {
+    const invalid = await fetch(baseUrl + "/tasks?includeTotal=" + value);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /^includeTotal must/);
   }
 });
