@@ -52,6 +52,7 @@ test("OpenAPI document has valid local references and describes the available AP
     "/tasks/import": ["post"],
     "/tasks/export": ["get", "head"],
     "/tasks/search": ["get", "head"],
+    "/tasks/{id}": ["delete", "get", "head", "patch"],
     "/metrics": ["get", "head"],
     "/openapi.json": ["get", "head"],
   };

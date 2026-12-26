@@ -354,6 +354,21 @@ function taskTitle(data: unknown): string | undefined {
   return title.length > 0 && [...title].length <= 120 ? title : undefined;
 }
 
+async function readTaskTitle(
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<string | undefined> {
+  const data = await readJsonBody(request, response, maxBodyBytes);
+  if (data === undefined) {
+    return;
+  }
+  const title = taskTitle(data);
+  if (title === undefined) {
+    sendJson(response, 400, { error: "title must contain 1 to 120 characters" });
+  }
+  return title;
+}
+
 async function createTask(
   request: IncomingMessage,
   response: ServerResponse,
@@ -370,20 +385,16 @@ async function createTask(
     return;
   }
 
-  const data = await readJsonBody(request, response, maxBodyBytes);
-  if (data === undefined) {
-    return;
-  }
-  const title = taskTitle(data);
+  const title = await readTaskTitle(request, response);
   if (title === undefined) {
-    sendJson(response, 400, { error: "title must contain 1 to 120 characters" });
     return;
   }
 
   const registerTask = () => tasks.create(title);
 
   if (key === undefined) {
-    sendJson(response, 201, registerTask());
+    const task = registerTask();
+    sendJson(response, 201, task, { Location: `/tasks/${task.id}` });
     return;
   }
 
@@ -396,7 +407,62 @@ async function createTask(
     sendJson(response, 503, { error: "Idempotency-Key capacity reached" });
     return;
   }
-  sendJson(response, 201, result.value, { "Idempotency-Replayed": String(result.status === "replayed") });
+  sendJson(response, 201, result.value, {
+    Location: `/tasks/${result.value.id}`,
+    "Idempotency-Replayed": String(result.status === "replayed"),
+  });
+}
+
+async function updateTask(request: IncomingMessage, response: ServerResponse, tasks: TaskStore, id: number): Promise<void> {
+  if (!tasks.get(id)) {
+    sendJson(response, 404, { error: "Not found" });
+    return;
+  }
+  if (!acceptsJson(request, response)) {
+    return;
+  }
+  const title = await readTaskTitle(request, response);
+  if (title === undefined) {
+    return;
+  }
+  const task = tasks.update(id, title);
+  if (task) {
+    sendJson(response, 200, task);
+  } else {
+    sendJson(response, 404, { error: "Not found" });
+  }
+}
+
+function taskDetail(request: IncomingMessage, response: ServerResponse, tasks: TaskStore, id: number): void {
+  switch (request.method) {
+    case "GET":
+    case "HEAD": {
+      const task = tasks.get(id);
+      if (task) {
+        const body = JSON.stringify(task);
+        sendRevalidatableJson(request, response, body, jsonETag(body));
+        return;
+      }
+      break;
+    }
+    case "PATCH":
+      void updateTask(request, response, tasks, id).catch(() => {
+        if (!response.destroyed && !response.headersSent) {
+          sendJson(response, 500, { error: "Internal server error" });
+        }
+      });
+      return;
+    case "DELETE":
+      if (tasks.delete(id)) {
+        response.writeHead(204).end();
+        return;
+      }
+      break;
+    default:
+      sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD, PATCH, DELETE" });
+      return;
+  }
+  sendJson(response, 404, { error: "Not found" });
 }
 
 async function createTaskBatch(
@@ -470,8 +536,10 @@ export function createApi(databasePath = ":memory:") {
   function handleRequest(request: IncomingMessage, response: ServerResponse): void {
     response.setHeader("X-Request-ID", randomUUID());
     const path = request.url?.split("?", 1)[0];
+    const taskId = Number(/^\/tasks\/([1-9]\d*)$/.exec(path ?? "")?.[1]);
+    const isTaskDetail = Number.isSafeInteger(taskId);
     if (path !== "/metrics") {
-      metrics.observe(response, path);
+      metrics.observe(response, isTaskDetail ? "/tasks/{id}" : path);
     }
     if (path === "/health") {
       if (request.method === "GET") {
@@ -565,6 +633,10 @@ export function createApi(databasePath = ":memory:") {
       return;
     }
 
+    if (isTaskDetail) {
+      taskDetail(request, response, tasks, taskId);
+      return;
+    }
     sendJson(response, 404, { error: "Not found" });
   }
 

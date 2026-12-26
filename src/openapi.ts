@@ -7,6 +7,20 @@ const createdHeaders = {
   ...requestIdHeaders,
   "Idempotency-Replayed": header("IdempotencyReplayed"),
 };
+const singleTaskCreatedHeaders = { ...createdHeaders, Location: header("TaskLocation") };
+const taskDetailHeaders = {
+  ...requestIdHeaders,
+  ETag: { description: "Validator for the task representation", required: true, schema: { type: "string" } },
+  "Cache-Control": header("TaskListCacheControl"),
+};
+const taskDetailSuccessHeaders = { ...taskDetailHeaders, "Content-Length": header("TaskListContentLength") };
+const taskNotModified = { description: "Task unchanged. No response body.", headers: taskDetailHeaders };
+const taskIdParameter = {
+  name: "id",
+  in: "path",
+  required: true,
+  schema: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+};
 const taskListHeaders = {
   ...requestIdHeaders,
   ETag: header("TaskListETag"),
@@ -187,8 +201,60 @@ export const openApiDocument = {
           content: { "application/json": { schema: schema("TaskInput") } },
         },
         responses: {
-          "201": jsonResponse("Created task or original result of a retry", "Task", createdHeaders),
+          "201": jsonResponse("Created task or original result of a retry", "Task", singleTaskCreatedHeaders),
           ...creationErrors,
+        },
+      },
+    },
+    "/tasks/{id}": {
+      get: {
+        operationId: "getTask",
+        summary: "Retrieve a task",
+        parameters: [taskIdParameter, ifNoneMatchParameter],
+        responses: {
+          "200": jsonResponse("Task", "Task", taskDetailSuccessHeaders),
+          "304": taskNotModified,
+          "404": response("TaskNotFound"),
+          "500": response("InternalError"),
+        },
+      },
+      head: {
+        operationId: "getTaskHeaders",
+        summary: "Get task headers",
+        parameters: [taskIdParameter, ifNoneMatchParameter],
+        responses: {
+          "200": { description: "Headers of the corresponding GET response", headers: taskDetailSuccessHeaders },
+          "304": taskNotModified,
+          "404": { description: "Task not found", headers: requestIdHeaders },
+          "500": { description: "Internal error", headers: requestIdHeaders },
+        },
+      },
+      patch: {
+        operationId: "updateTask",
+        summary: "Update a task title",
+        parameters: [taskIdParameter],
+        requestBody: {
+          required: true,
+          description: "JSON request body, at most 4 KiB.",
+          content: { "application/json": { schema: schema("TaskInput") } },
+        },
+        responses: {
+          "200": jsonResponse("Updated task", "Task"),
+          "400": response("InvalidInput"),
+          "404": response("TaskNotFound"),
+          "413": response("BodyTooLarge"),
+          "415": response("UnsupportedMediaType"),
+          "500": response("InternalError"),
+        },
+      },
+      delete: {
+        operationId: "deleteTask",
+        summary: "Delete a task",
+        parameters: [taskIdParameter],
+        responses: {
+          "204": { description: "Deleted task", headers: requestIdHeaders },
+          "404": response("TaskNotFound"),
+          "500": response("InternalError"),
         },
       },
     },
@@ -483,6 +549,11 @@ export const openApiDocument = {
       },
     },
     headers: {
+      TaskLocation: {
+        description: "Relative URL for the created task",
+        required: true,
+        schema: { type: "string", format: "uri-reference" },
+      },
       RequestId: {
         description: "Server-generated request identifier",
         required: true,
@@ -545,6 +616,7 @@ export const openApiDocument = {
       },
     },
     responses: {
+      TaskNotFound: jsonResponse("Task not found", "ErrorResponse"),
       ExportEncodingUnavailable: {
         description: "The client accepts neither gzip nor an uncompressed response.",
         headers: { ...requestIdHeaders, Vary: header("ExportVary") },
