@@ -51,6 +51,7 @@ test("OpenAPI document has valid local references and describes the available AP
     "/tasks/batch": ["post"],
     "/tasks/import": ["post"],
     "/tasks/export": ["get", "head"],
+    "/tasks/search": ["get", "head"],
     "/metrics": ["get", "head"],
     "/openapi.json": ["get", "head"],
   };
@@ -77,6 +78,9 @@ test("documented response codes, content types and headers match live HTTP respo
     { path: "/tasks", query: "?limit=1", status: 200 },
     { path: "/tasks", query: "?limit=0", status: 400 },
     { path: "/tasks/export", status: 200 },
+    { path: "/tasks/search", query: "?q=foo&includeTotal=true", status: 200 },
+    { path: "/tasks/search", method: "HEAD", query: "?q=foo", ifNoneMatch: "*", status: 304 },
+    { path: "/tasks/search", query: "?q=", status: 400 },
     { path: "/tasks/export", method: "HEAD", status: 200 },
     { path: "/tasks/export", query: "?after=1&through=2", status: 200 },
     { path: "/tasks/export", query: "?through=-1", status: 400 },

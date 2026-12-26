@@ -9,6 +9,7 @@ export interface Task {
 const exportBatchSize = 100;
 const minimumSqliteId = -(2n ** 63n);
 const maximumSqliteId = 2n ** 63n - 1n;
+const titleMatch = " AND task_title_contains(title_json, ?)";
 
 interface TaskRow {
   id: number;
@@ -21,6 +22,7 @@ interface TaskPageOptions {
   limit: number;
   through?: number;
   order: "asc" | "desc";
+  term?: string;
 }
 
 function toTask(row: TaskRow): Task {
@@ -40,7 +42,13 @@ export function openTaskDatabase(path: string): DatabaseSync {
 }
 
 export class TaskStore {
-  constructor(private readonly database: DatabaseSync) {}
+  constructor(private readonly database: DatabaseSync) {
+    database.function("task_title_contains", { deterministic: true }, (title, term) => {
+      const text = JSON.parse(title as string) as string;
+      // Keep both arguments JSON-encoded across SQLite to preserve embedded null characters.
+      return Number(text.normalize("NFC").toLowerCase().includes(JSON.parse(term as string) as string));
+    });
+  }
 
   values(): Task[] {
     const rows = this.database.prepare("SELECT id, title_json FROM tasks ORDER BY id").all();
@@ -52,25 +60,28 @@ export class TaskStore {
     return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
   }
 
-  countInRange(from: number, through: number): number {
+  countInRange(from: number, through: number, term?: string): number {
+    const filter = term === undefined ? "" : titleMatch;
+    const parameters = term === undefined ? [] : [JSON.stringify(term)];
     const row = this.database.prepare(
-      "SELECT COUNT(*) AS total FROM tasks WHERE id >= ? AND id <= ?",
-    ).get(from, through) as { total: number };
+      `SELECT COUNT(*) AS total FROM tasks WHERE id >= ? AND id <= ?${filter}`,
+    ).get(from, through, ...parameters) as { total: number };
     return row.total;
   }
 
-  page({ after, from, limit, through, order }: TaskPageOptions): {
+  page({ after, from, limit, through, order, term }: TaskPageOptions): {
     tasks: Task[];
     nextAfter: number | null;
   } {
-    const descendingCeiling = after === undefined ? through ?? maximumSqliteId : Math.min(through ?? after, after - 1);
-    const rows = (order === "desc"
-      ? this.database.prepare(
-        "SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ? ORDER BY id DESC LIMIT ?",
-      ).all(from, descendingCeiling, limit + 1)
-      : this.database.prepare(
-        "SELECT id, title_json FROM tasks WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
-      ).all(Math.max(after ?? 0, from - 1), through ?? maximumSqliteId, limit + 1)) as unknown as TaskRow[];
+    const descending = order === "desc";
+    const lower = !descending && after !== undefined && after >= from ? BigInt(after) + 1n : from;
+    const upper = descending && after !== undefined ? Math.min(through ?? after, after - 1) : through ?? maximumSqliteId;
+    const direction = descending ? "DESC" : "ASC";
+    const filter = term === undefined ? "" : titleMatch;
+    const parameters = term === undefined ? [] : [JSON.stringify(term)];
+    const rows = this.database.prepare(
+      `SELECT id, title_json FROM tasks WHERE id >= ? AND id <= ?${filter} ORDER BY id ${direction} LIMIT ?`,
+    ).all(lower, upper, ...parameters, limit + 1) as unknown as TaskRow[];
     return {
       tasks: rows.slice(0, limit).map(toTask),
       nextAfter: rows.length > limit ? rows[limit - 1].id : null,

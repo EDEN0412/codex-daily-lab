@@ -178,13 +178,19 @@ function sendTaskList(
   sendRevalidatableJson(request, response, body, jsonETag(body), pageHeaders);
 }
 
-function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore): void {
+function listTasks(request: IncomingMessage, response: ServerResponse, tasks: TaskStore, search = false): void {
   const query = queryParameters(request);
   const limits = query.getAll("limit");
   const cursors = query.getAll("after");
   const ceilings = query.getAll("through");
   const orders = query.getAll("order");
   const floors = query.getAll("from");
+  const terms = search ? query.getAll("q") : [];
+  const term = terms[0]?.trim().normalize("NFC").toLowerCase();
+  if (terms.length > 1 || (term !== undefined && (term.length === 0 || [...term].length > 120))) {
+    sendJson(response, 400, { error: "q must be a single value containing 1 to 120 characters" });
+    return;
+  }
   const totals = query.getAll("includeTotal");
   const totalOption = totals[0] ?? "false";
   if (totals.length > 1 || (totalOption !== "false" && totalOption !== "true")) {
@@ -192,12 +198,12 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     return;
   }
   const includeTotal = totalOption === "true";
-  if (!includeTotal && [limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
+  if (!search && !includeTotal && [limits, cursors, ceilings, orders, floors].every((values) => values.length === 0)) {
     sendTaskList(request, response, { tasks: tasks.values() });
     return;
   }
 
-  const limitText = limits[0] ?? "50";
+  const limitText = limits[0] ?? (search ? "20" : "50");
   const limit = Number(limitText);
   if (limits.length > 1 || !/^[1-9]\d{0,2}$/.test(limitText) || limit > 100) {
     sendJson(response, 400, { error: "limit must be a single integer from 1 to 100" });
@@ -236,15 +242,16 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
   // Keep inserts through other connections outside both the count and page for this response.
   const pageCeiling = includeTotal ? through ?? tasks.taskIdCeiling() : through;
   if (includeTotal && pageCeiling !== undefined) {
-    pageHeaders["X-Total-Count"] = String(tasks.countInRange(from, pageCeiling));
+    pageHeaders["X-Total-Count"] = String(tasks.countInRange(from, pageCeiling, term));
   }
-  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through: pageCeiling, order });
+  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through: pageCeiling, order, term });
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
     const descending = order === "desc" ? "&order=desc" : "";
     const floor = floors.length === 0 ? "" : `&from=${from}`;
     const count = includeTotal ? "&includeTotal=true" : "";
-    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}${count}>; rel="next"`;
+    const searchTerm = term === undefined ? "" : `&q=${encodeURIComponent(term)}`;
+    pageHeaders.Link = `<?limit=${limit}&after=${page.nextAfter}${ceiling}${descending}${floor}${count}${searchTerm}>; rel="next"`;
   }
   sendTaskList(request, response, page, pageHeaders);
 }
@@ -531,6 +538,15 @@ export function createApi(databasePath = ":memory:") {
 
     if (path === "/tasks/export") {
       exportTasks(request, response, tasks);
+      return;
+    }
+
+    if (path === "/tasks/search") {
+      if (request.method === "GET" || request.method === "HEAD") {
+        listTasks(request, response, tasks, true);
+      } else {
+        sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });
+      }
       return;
     }
 

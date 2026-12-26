@@ -61,20 +61,21 @@ const ifNoneMatchParameter = {
   description: "Previously received ETag values for this representation. A match returns 304.",
   schema: { type: "string" },
 };
+const taskPageLimit = {
+  name: "limit",
+  in: "query",
+  description: "Maximum tasks per page. Use decimal digits.",
+  schema: { type: "integer", minimum: 1, maximum: 100 },
+};
 const taskListParameters = [
   ifNoneMatchParameter,
   {
     name: "includeTotal",
     in: "query",
-    description: "Set to true to return X-Total-Count and request a page (up to 50 tasks if limit is omitted).",
+    description: "Set to true to return X-Total-Count and request a page.",
     schema: { type: "boolean", default: false },
   },
-  {
-    name: "limit",
-    in: "query",
-    description: "Maximum tasks per page. Use decimal digits. Defaults to 50 for a page request without limit.",
-    schema: { type: "integer", minimum: 1, maximum: 100 },
-  },
+  { ...taskPageLimit, description: "Maximum tasks per page. Defaults to 50 for a page request without limit." },
   {
     name: "after",
     in: "query",
@@ -107,6 +108,17 @@ const taskListParameters = [
 ];
 const taskListSuccessHeaders = { ...taskListHeaders, "Content-Length": header("TaskListContentLength") };
 const taskListNotModified = { description: "Task list unchanged. No response body.", headers: taskListHeaders };
+const taskSearchParameters = [
+  ...taskListParameters.map((parameter) => parameter.name === "limit"
+    ? { ...taskPageLimit, schema: { ...taskPageLimit.schema, default: 20 } }
+    : parameter),
+  {
+    name: "q",
+    in: "query",
+    description: "Literal title substring, matched after NFC normalization and lowercasing. Searches all titles if omitted.",
+    schema: { type: "string", minLength: 1, maxLength: 120 },
+  },
+];
 
 export const openApiDocument = {
   openapi: "3.1.0",
@@ -177,6 +189,30 @@ export const openApiDocument = {
         responses: {
           "201": jsonResponse("Created task or original result of a retry", "Task", createdHeaders),
           ...creationErrors,
+        },
+      },
+    },
+    "/tasks/search": {
+      get: {
+        operationId: "searchTasks",
+        summary: "Find tasks by title",
+        parameters: taskSearchParameters,
+        responses: {
+          "200": jsonResponse("Matching tasks and next cursor", "TaskPage", taskListSuccessHeaders),
+          "304": taskListNotModified,
+          "400": response("InvalidPagination"),
+          "500": response("InternalError"),
+        },
+      },
+      head: {
+        operationId: "getTaskSearchHeaders",
+        summary: "Get task search metadata without the response body",
+        parameters: taskSearchParameters,
+        responses: {
+          "200": { description: "Headers of the corresponding search response", headers: taskListSuccessHeaders },
+          "304": taskListNotModified,
+          "400": { description: "Invalid search query without a response body", headers: requestIdHeaders },
+          "500": { description: "Internal error without a response body", headers: requestIdHeaders },
         },
       },
     },
@@ -461,7 +497,7 @@ export const openApiDocument = {
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },
       TaskListTotal: {
-        description: "Total tasks in the inclusive ID range, ignoring after and limit. Present when includeTotal=true.",
+        description: "Total matching tasks in the inclusive ID range, ignoring after and limit. Present when includeTotal=true.",
         schema: { type: "integer", minimum: 0 },
       },
       TaskListNextLink: {

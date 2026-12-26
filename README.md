@@ -143,6 +143,16 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 curl -I 'http://127.0.0.1:3000/tasks?limit=20'
 ```
 
+## タイトルでタスクを検索
+
+`GET /tasks/search?q=review` でタイトルの部分一致検索ができます。
+`q` は前後の空白を除いた1〜120文字です。大文字・小文字やUnicodeの合成表記の違いを吸収します。
+`q` を省略すると全タイトルを対象にします。1ページは既定で20件、最大100件です。
+
+`order`、`from`、`through`、`after` はタスク一覧と同じです。次ページの `Link` には検索条件も引き継がれます。
+`includeTotal=true` の `X-Total-Count` は、指定範囲内でタイトルが一致した件数です。
+`HEAD` と `If-None-Match` も利用できます。
+
 ## タスクを一括登録
 
 `POST /tasks/batch` に `Content-Type: application/json` を指定し、`{"tasks":[{"title":"…"}]}` を送ります。
