@@ -10,8 +10,8 @@ async function setup(t) {
   const tasksUrl = `http://127.0.0.1:${server.address().port}/tasks`;
   const batchUrl = tasksUrl + "/batch";
   return {
-    batchUrl,
     tasksUrl,
+    batchUrl,
     post: (body, headers = {}) => fetch(batchUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
