@@ -564,7 +564,7 @@ export const openApiDocument = {
         schema: { type: "string", enum: ["true", "false"] },
       },
       TaskListThrough: {
-        description: "Effective maximum ID when through is specified. Next-page links carry this value forward.",
+        description: "Effective maximum ID when through is specified. Next-page links carry this value forward, including after deletions.",
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },
       TaskListTotal: {
@@ -595,7 +595,7 @@ export const openApiDocument = {
         schema: { type: "string", enum: ["gzip"] },
       },
       ExportThrough: {
-        description: "Effective inclusive ID ceiling, or 0 if the store is empty. Present on GET and HEAD.",
+        description: "Effective inclusive ID ceiling, or 0 before any ID has been assigned. Deletions do not lower it. Present on GET and HEAD.",
         required: true,
         schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       },

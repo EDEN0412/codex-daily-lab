@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createApi } from "../dist/api.js";
+import { openTaskDatabase, TaskStore } from "../dist/task-store.js";
 
 async function setup(t) {
   const directory = await mkdtemp(join(tmpdir(), "codex-task-db-"));
@@ -42,6 +43,36 @@ async function setup(t) {
   }
   return { path, start };
 }
+
+test("the page and matching count share a snapshot when another connection edits a title", async (t) => {
+  const { path } = await setup(t);
+  const reader = openTaskDatabase(path);
+  const writer = openTaskDatabase(path);
+  t.after(() => {
+    reader.close();
+    writer.close();
+  });
+  reader.exec("PRAGMA journal_mode = WAL");
+  const changes = new TaskStore(writer);
+  changes.createBatch(["Match A", "Match B"]);
+
+  class StoreWithConcurrentEdit extends TaskStore {
+    page(options) {
+      changes.update(2, "Different title");
+      return super.page(options);
+    }
+  }
+
+  const store = new StoreWithConcurrentEdit(reader);
+  const options = { from: 1, order: "asc", term: "match", limit: 10 };
+  const initial = store.pageWithTotal(options);
+  assert.equal(initial.total, 2);
+  assert.deepEqual(initial.tasks.map(({ id }) => id), [1, 2]);
+  const next = store.pageWithTotal(options);
+  assert.equal(next.total, 1);
+  assert.deepEqual(next.tasks.map(({ id }) => id), [1]);
+  assert.equal(reader.isTransaction, false);
+});
 
 test("file storage retains tasks and all idempotency scopes after restarting the API", async (t) => {
   const { start } = await setup(t);

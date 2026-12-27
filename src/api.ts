@@ -239,12 +239,13 @@ function listTasks(request: IncomingMessage, response: ServerResponse, tasks: Ta
     pageHeaders["X-Tasks-Through"] = String(through);
   }
 
-  // Keep inserts through other connections outside both the count and page for this response.
-  const pageCeiling = includeTotal ? through ?? tasks.taskIdCeiling() : through;
-  if (includeTotal && pageCeiling !== undefined) {
-    pageHeaders["X-Total-Count"] = String(tasks.countInRange(from, pageCeiling, term));
+  const options = { after: cursors.length ? after : undefined, from, limit, through, order, term } as const;
+  const { total, ...page } = includeTotal
+    ? tasks.pageWithTotal(options)
+    : { ...tasks.page(options), total: undefined };
+  if (total !== undefined) {
+    pageHeaders["X-Total-Count"] = String(total);
   }
-  const page = tasks.page({ after: cursors.length ? after : undefined, from, limit, through: pageCeiling, order, term });
   if (page.nextAfter !== null) {
     const ceiling = through === undefined ? "" : `&through=${through}`;
     const descending = order === "desc" ? "&order=desc" : "";
