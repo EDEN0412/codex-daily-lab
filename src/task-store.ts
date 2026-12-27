@@ -25,6 +25,11 @@ interface TaskPageOptions {
   term?: string;
 }
 
+interface TaskPage {
+  tasks: Task[];
+  nextAfter: number | null;
+}
+
 function toTask(row: TaskRow): Task {
   return { id: row.id, title: JSON.parse(row.title_json) as string };
 }
@@ -72,11 +77,18 @@ export class TaskStore {
   }
 
   taskIdCeiling(through = Number.MAX_SAFE_INTEGER): number {
-    const latest = this.database.prepare("SELECT id FROM tasks ORDER BY id DESC LIMIT 1").get();
-    return Math.min(Math.max(0, (latest?.id as number | undefined) ?? 0), through);
+    // The AUTOINCREMENT sequence survives deletions of the highest row.
+    const row = this.database.prepare(`
+      SELECT min(?, max(
+        0,
+        coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'tasks'), 0),
+        coalesce((SELECT max(id) FROM tasks), 0)
+      )) AS ceiling
+    `).get(through) as { ceiling: number };
+    return row.ceiling;
   }
 
-  countInRange(from: number, through: number, term?: string): number {
+  private countInRange(from: number, through: number, term?: string): number {
     const filter = term === undefined ? "" : titleMatch;
     const parameters = term === undefined ? [] : [JSON.stringify(term)];
     const row = this.database.prepare(
@@ -85,10 +97,24 @@ export class TaskStore {
     return row.total;
   }
 
-  page({ after, from, limit, through, order, term }: TaskPageOptions): {
-    tasks: Task[];
-    nextAfter: number | null;
-  } {
+  pageWithTotal(options: TaskPageOptions): TaskPage & { total: number } {
+    this.database.exec("BEGIN");
+    try {
+      // Read the count and the rows from the same snapshot across concurrent writes.
+      const through = options.through ?? this.taskIdCeiling();
+      const total = this.countInRange(options.from, through, options.term);
+      const page = this.page({ ...options, through });
+      this.database.exec("COMMIT");
+      return { ...page, total };
+    } catch (error) {
+      if (this.database.isTransaction) {
+        this.database.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  }
+
+  page({ after, from, limit, through, order, term }: TaskPageOptions): TaskPage {
     const descending = order === "desc";
     const lower = !descending && after !== undefined && after >= from ? BigInt(after) + 1n : from;
     const upper = descending && after !== undefined ? Math.min(through ?? after, after - 1) : through ?? maximumSqliteId;

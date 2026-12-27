@@ -769,3 +769,40 @@ test("task detail revalidation follows title updates and reports missing deleted
   assert.ok(metrics.routes["/tasks/{id}"].requests.completed >= 5);
   assert.equal(Object.hasOwn(metrics.routes, "/tasks/1"), false);
 });
+
+test("search links retain their ceiling after deletion and revalidate updated totals", async () => {
+  for (const title of ["Match A", "Match B", "Match C"]) {
+    const created = await postTask(JSON.stringify({ title }));
+    assert.equal(created.status, 201);
+    await created.json();
+  }
+
+  const url = baseUrl + "/tasks/search?q=match&through=latest&includeTotal=true&limit=1";
+  const initial = await fetch(url);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get("x-tasks-through"), "3");
+  assert.equal(initial.headers.get("x-total-count"), "3");
+  const etag = initial.headers.get("etag");
+  const link = initial.headers.get("link");
+  await initial.json();
+
+  assert.equal((await fetch(baseUrl + "/tasks/3", { method: "DELETE" })).status, 204);
+  const revalidated = await fetch(url, { headers: { "If-None-Match": etag } });
+  assert.equal(revalidated.status, 304);
+  assert.equal(revalidated.headers.get("x-total-count"), "2");
+  assert.equal(revalidated.headers.get("x-tasks-through"), "3");
+  assert.equal(revalidated.headers.get("link"), link);
+  assert.equal(await revalidated.text(), "");
+
+  const [, target] = /^<([^>]+)>; rel="next"$/.exec(link);
+  const exportHead = await fetch(baseUrl + "/tasks/export?through=3", { method: "HEAD" });
+  assert.equal(exportHead.status, 200);
+  assert.equal(exportHead.headers.get("x-export-through"), "3");
+  const created = await postTask('{"title":"Match D"}');
+  assert.equal(created.status, 201);
+  await created.json();
+  const next = await fetch(new URL(target, url));
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get("x-tasks-through"), "3");
+  assert.deepEqual(await next.json(), { tasks: [{ id: 2, title: "Match B" }], nextAfter: null });
+});

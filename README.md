@@ -111,6 +111,7 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 ```
 
 `X-Tasks-Through` が確定した最大IDを示し、次ページの `Link` にも同じ上限が含まれます。
+最大IDのタスクを削除しても、確定した上限は維持されます。
 手動でURLを組み立てる場合は、前ページの `nextAfter` とこの最大IDを `after` と `through` に渡してください。
 `through` のみを指定すると、1ページは最大50件です。
 
@@ -127,6 +128,7 @@ curl -i 'http://127.0.0.1:3000/tasks?limit=20&through=latest'
 
 `GET /tasks?from=10&through=latest&includeTotal=true` は、指定したID範囲の総件数を
 `X-Total-Count` に返します。総件数には `after` や `limit` を適用しません。
+1回の応答では、総件数とページの内容を同じSQLiteスナップショットから読み取ります。
 次ページのリンクに `includeTotal=true` が引き継がれ、HEADや本文なしの `304` でも総件数を取得できます。
 `through=latest` を初回に指定すると、続きのページにも確定した最大IDが引き継がれ、途中の新規登録は集計から外れます。
 
@@ -238,7 +240,7 @@ curl --compressed -f 'http://127.0.0.1:3000/tasks/export?after=100' -o tasks-par
 初回の最大IDまでに出力範囲を固定できます。たとえばヘッダーの値が250なら、
 `GET /tasks/export?after=100&through=250` でIDが100より大きく250以下のレコードを取得できます。
 `through` は0以上の安全な整数です。`after` 以下なら応答は空になります。
-`through` を省略した場合は、再開時点の最大IDまで出力されます。
+`through` を省略した場合は、再開時点までに割り当てられた最大IDまでが対象です。削除された行は出力されません。
 
 ## NDJSONファイルを取り込む
 
