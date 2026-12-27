@@ -675,3 +675,97 @@ test("task totals are opt-in and validate the query parameter", async () => {
     assert.match((await invalid.json()).error, /^includeTotal must/);
   }
 });
+
+test("GET /tasks/:id returns the task at the creation URL", async () => {
+  const created = await postTask('{"title":"Review changes"}');
+  const location = created.headers.get("location");
+  assert.equal(location, "/tasks/1");
+  const response = await fetch(new URL(location, baseUrl));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), await created.json());
+});
+
+test("PATCH /tasks/:id updates the title while preserving the ID and list order", async () => {
+  await (await postTask('{"title":"Draft changes"}')).json();
+  await (await postTask('{"title":"Run tests"}')).json();
+  const url = new URL("/tasks/1", baseUrl);
+  const headers = { "Content-Type": "application/json" };
+  const invalid = await fetch(url, { method: "PATCH", headers, body: '{"title":" "}' });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: "title must contain 1 to 120 characters" });
+  assert.deepEqual(await (await fetch(url)).json(), { id: 1, title: "Draft changes" });
+
+  const updated = await fetch(url, { method: "PATCH", headers, body: '{"title":"  Review changes  "}' });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(await updated.json(), { id: 1, title: "Review changes" });
+  assert.deepEqual(await (await fetch(new URL("/tasks", baseUrl))).json(), {
+    tasks: [
+      { id: 1, title: "Review changes" },
+      { id: 2, title: "Run tests" },
+    ],
+  });
+});
+
+test("DELETE /tasks/:id removes the task without reusing its ID", async () => {
+  await (await postTask('{"title":"Draft changes"}')).json();
+  await (await postTask('{"title":"Review changes"}')).json();
+  const url = new URL("/tasks/1", baseUrl);
+  const deleted = await fetch(url, { method: "DELETE" });
+  assert.equal(deleted.status, 204);
+  assert.equal(await deleted.text(), "");
+  assert.deepEqual(await (await fetch(new URL("/tasks", baseUrl))).json(), {
+    tasks: [{ id: 2, title: "Review changes" }],
+  });
+  const response = await postTask('{"title":"Run tests"}');
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { id: 3, title: "Run tests" });
+
+  for (const method of ["GET", "PATCH", "DELETE"]) {
+    const missing = await fetch(url, { method });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: "Not found" });
+  }
+});
+
+test("task routes distinguish invalid IDs from unsupported methods", async () => {
+  await (await postTask('{"title":"Review changes"}')).json();
+  for (const path of ["/tasks/0", "/tasks/01", "/tasks/1.5", "/tasks/1/extra", "/tasks/9007199254740992"]) {
+    const response = await fetch(new URL(path, baseUrl));
+    assert.equal(response.status, 404);
+    await response.json();
+  }
+  const response = await fetch(new URL("/tasks/1", baseUrl), { method: "POST" });
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get("allow"), "GET, HEAD, PATCH, DELETE");
+  assert.deepEqual(await response.json(), { error: "Method not allowed" });
+});
+
+test("task detail revalidation follows title updates and reports missing deleted tasks", async () => {
+  const created = await postTask('{"title":"Draft"}');
+  const url = new URL(created.headers.get("location"), baseUrl);
+  const original = await fetch(url);
+  assert.equal(original.status, 200);
+  const etag = original.headers.get("etag");
+  assert.ok(etag);
+  await original.json();
+  const headers = { "If-None-Match": etag };
+  const unchanged = await fetch(url, { method: "HEAD", headers });
+  assert.equal(unchanged.status, 304);
+  assert.equal(await unchanged.text(), "");
+  const update = await fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: '{"title":"Published"}',
+  });
+  assert.equal(update.status, 200);
+  await update.json();
+  const next = await fetch(url, { headers });
+  assert.equal(next.status, 200);
+  assert.notEqual(next.headers.get("etag"), etag);
+  assert.deepEqual(await next.json(), { id: 1, title: "Published" });
+  assert.equal((await fetch(url, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(url, { method: "HEAD", headers })).status, 404);
+  const metrics = await (await fetch(baseUrl + "/metrics")).json();
+  assert.ok(metrics.routes["/tasks/{id}"].requests.completed >= 5);
+  assert.equal(Object.hasOwn(metrics.routes, "/tasks/1"), false);
+});
