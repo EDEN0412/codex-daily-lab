@@ -14,12 +14,19 @@ const taskDetailHeaders = {
   "Cache-Control": header("TaskListCacheControl"),
 };
 const taskDetailSuccessHeaders = { ...taskDetailHeaders, "Content-Length": header("TaskListContentLength") };
+const taskUpdatedHeaders = { ...requestIdHeaders, ETag: taskDetailHeaders.ETag };
 const taskNotModified = { description: "Task unchanged. No response body.", headers: taskDetailHeaders };
 const taskIdParameter = {
   name: "id",
   in: "path",
   required: true,
   schema: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+};
+const ifMatchParameter = {
+  name: "If-Match",
+  in: "header",
+  description: "Require a matching strong task ETag, or use * to require an existing task.",
+  schema: { type: "string" },
 };
 const taskListHeaders = {
   ...requestIdHeaders,
@@ -232,16 +239,17 @@ export const openApiDocument = {
       patch: {
         operationId: "updateTask",
         summary: "Update a task title",
-        parameters: [taskIdParameter],
+        parameters: [taskIdParameter, ifMatchParameter],
         requestBody: {
           required: true,
           description: "JSON request body, at most 4 KiB.",
           content: { "application/json": { schema: schema("TaskInput") } },
         },
         responses: {
-          "200": jsonResponse("Updated task", "Task"),
+          "200": jsonResponse("Updated task", "Task", taskUpdatedHeaders),
           "400": response("InvalidInput"),
           "404": response("TaskNotFound"),
+          "412": response("TaskPreconditionFailed"),
           "413": response("BodyTooLarge"),
           "415": response("UnsupportedMediaType"),
           "500": response("InternalError"),
@@ -250,10 +258,11 @@ export const openApiDocument = {
       delete: {
         operationId: "deleteTask",
         summary: "Delete a task",
-        parameters: [taskIdParameter],
+        parameters: [taskIdParameter, ifMatchParameter],
         responses: {
           "204": { description: "Deleted task", headers: requestIdHeaders },
           "404": response("TaskNotFound"),
+          "412": response("TaskPreconditionFailed"),
           "500": response("InternalError"),
         },
       },
@@ -617,6 +626,7 @@ export const openApiDocument = {
     },
     responses: {
       TaskNotFound: jsonResponse("Task not found", "ErrorResponse"),
+      TaskPreconditionFailed: jsonResponse("If-Match does not match the current task", "ErrorResponse"),
       ExportEncodingUnavailable: {
         description: "The client accepts neither gzip nor an uncompressed response.",
         headers: { ...requestIdHeaders, Vary: header("ExportVary") },
