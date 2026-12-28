@@ -128,21 +128,21 @@ function jsonETag(body: string): string {
   return '"' + createHash("sha256").update(body).digest("hex") + '"';
 }
 
-function matchesETag(header: string | undefined, etag: string): boolean {
+function matchesETag(header: string | undefined, etag: string, strong = false): boolean {
   const value = header?.trim() ?? "";
   if (value === "*") {
     return true;
   }
 
-  // A quoted tag can contain a comma. Ignore weak prefixes while comparing tags.
-  const member = /[ \t]*(?:(?:W\/)?"([!#-~\x80-\xff]*)")?[ \t]*(?:,|$)/y;
+  // A quoted tag can contain a comma. Strong comparison rejects weak tags.
+  const member = /[ \t]*(?:(W\/)?("[!#-~\x80-\xff]*"))?[ \t]*(?:,|$)/y;
   let matched = false;
   while (member.lastIndex < value.length) {
     const entry = member.exec(value);
     if (!entry) {
       return false;
     }
-    matched ||= entry[1] !== undefined && etag === '"' + entry[1] + '"';
+    matched ||= entry[2] === etag && (!strong || entry[1] === undefined);
   }
   return matched;
 }
@@ -414,6 +414,24 @@ async function createTask(
   });
 }
 
+function writeTask<T>(
+  request: IncomingMessage, response: ServerResponse, tasks: TaskStore, id: number, write: () => T,
+): T | undefined {
+  const ifMatch = request.headers["if-match"];
+  if (ifMatch === undefined) {
+    return write();
+  }
+  const result = tasks.writeIfCurrent(id, (task) => matchesETag(ifMatch, jsonETag(JSON.stringify(task)), true), write);
+  if (result.status === "written") {
+    return result.value;
+  }
+  if (result.status === "stale") {
+    sendJson(response, 412, { error: "If-Match does not match the current task" });
+  } else {
+    sendJson(response, 404, { error: "Not found" });
+  }
+}
+
 async function updateTask(request: IncomingMessage, response: ServerResponse, tasks: TaskStore, id: number): Promise<void> {
   if (!tasks.get(id)) {
     sendJson(response, 404, { error: "Not found" });
@@ -426,10 +444,10 @@ async function updateTask(request: IncomingMessage, response: ServerResponse, ta
   if (title === undefined) {
     return;
   }
-  const task = tasks.update(id, title);
+  const task = writeTask(request, response, tasks, id, () => tasks.update(id, title));
   if (task) {
-    sendJson(response, 200, task);
-  } else {
+    sendJson(response, 200, task, { ETag: jsonETag(JSON.stringify(task)) });
+  } else if (!response.headersSent) {
     sendJson(response, 404, { error: "Not found" });
   }
 }
@@ -454,8 +472,11 @@ function taskDetail(request: IncomingMessage, response: ServerResponse, tasks: T
       });
       return;
     case "DELETE":
-      if (tasks.delete(id)) {
+      if (writeTask(request, response, tasks, id, () => tasks.delete(id))) {
         response.writeHead(204).end();
+        return;
+      }
+      if (response.headersSent) {
         return;
       }
       break;

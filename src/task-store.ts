@@ -76,6 +76,20 @@ export class TaskStore {
     return this.database.prepare("DELETE FROM tasks WHERE id = ?").run(id).changes !== 0;
   }
 
+  writeIfCurrent<T>(id: number, matches: (task: Task) => boolean, write: () => T):
+    { status: "missing" | "stale" } | { status: "written"; value: T } {
+    return this.inTransaction("BEGIN IMMEDIATE", () => {
+      const task = this.get(id);
+      if (!task) {
+        return { status: "missing" };
+      }
+      if (!matches(task)) {
+        return { status: "stale" };
+      }
+      return { status: "written", value: write() };
+    });
+  }
+
   taskIdCeiling(through = Number.MAX_SAFE_INTEGER): number {
     // The AUTOINCREMENT sequence survives deletions of the highest row.
     const row = this.database.prepare(`
@@ -98,14 +112,21 @@ export class TaskStore {
   }
 
   pageWithTotal(options: TaskPageOptions): TaskPage & { total: number } {
-    this.database.exec("BEGIN");
-    try {
+    return this.inTransaction("BEGIN", () => {
       // Read the count and the rows from the same snapshot across concurrent writes.
       const through = options.through ?? this.taskIdCeiling();
       const total = this.countInRange(options.from, through, options.term);
       const page = this.page({ ...options, through });
-      this.database.exec("COMMIT");
       return { ...page, total };
+    });
+  }
+
+  private inTransaction<T>(begin: "BEGIN" | "BEGIN IMMEDIATE", action: () => T): T {
+    this.database.exec(begin);
+    try {
+      const result = action();
+      this.database.exec("COMMIT");
+      return result;
     } catch (error) {
       if (this.database.isTransaction) {
         this.database.exec("ROLLBACK");

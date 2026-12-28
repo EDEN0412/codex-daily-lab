@@ -806,3 +806,50 @@ test("search links retain their ceiling after deletion and revalidate updated to
   assert.equal(next.headers.get("x-tasks-through"), "3");
   assert.deepEqual(await next.json(), { tasks: [{ id: 2, title: "Match B" }], nextAfter: null });
 });
+
+test("conditional task updates allow only one writer with the same validator", async () => {
+  const created = await postTask('{"title":"Original"}');
+  const url = new URL(created.headers.get("location"), baseUrl);
+  await created.json();
+  const original = await fetch(url);
+  const etag = original.headers.get("etag");
+  await original.json();
+
+  const results = await Promise.all(["First", "Second"].map((title) => fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "If-Match": '"other", ' + etag },
+    body: JSON.stringify({ title }),
+  })));
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 412]);
+  const written = results.find(({ status }) => status === 200);
+  const stale = results.find(({ status }) => status === 412);
+  const task = await written.json();
+  assert.deepEqual(await stale.json(), { error: "If-Match does not match the current task" });
+
+  const current = await fetch(url);
+  assert.equal(current.headers.get("etag"), written.headers.get("etag"));
+  assert.notEqual(current.headers.get("etag"), etag);
+  assert.deepEqual(await current.json(), task);
+});
+
+test("conditional deletion rejects weak, stale and malformed validators", async () => {
+  const created = await postTask('{"title":"Keep until confirmed"}');
+  const url = new URL(created.headers.get("location"), baseUrl);
+  await created.json();
+  const head = await fetch(url, { method: "HEAD" });
+  const etag = head.headers.get("etag");
+
+  for (const validator of ["W/" + etag, '"stale"', etag + ", invalid"]) {
+    const result = await fetch(url, { method: "DELETE", headers: { "If-Match": validator } });
+    assert.equal(result.status, 412);
+    await result.json();
+  }
+
+  const options = { method: "DELETE", headers: { "If-Match": "*" } };
+  const removed = await fetch(url, options);
+  assert.equal(removed.status, 204);
+  assert.equal(await removed.text(), "");
+  const missing = await fetch(url, options);
+  assert.equal(missing.status, 404);
+  await missing.json();
+});
