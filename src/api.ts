@@ -124,6 +124,20 @@ function sendJson(
   response.end(JSON.stringify(body));
 }
 
+function sendTaskWriteError(response: ServerResponse, error: unknown): void {
+  if (response.destroyed || response.headersSent) {
+    return;
+  }
+  // Extended SQLite result codes keep the primary code in the low byte.
+  const busy = error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR" &&
+    "errcode" in error && typeof error.errcode === "number" && (error.errcode & 0xff) === 5;
+  if (busy) {
+    sendJson(response, 503, { error: "Task storage is busy" }, { "Retry-After": "1" });
+    return;
+  }
+  sendJson(response, 500, { error: "Internal server error" });
+}
+
 function jsonETag(body: string): string {
   return '"' + createHash("sha256").update(body).digest("hex") + '"';
 }
@@ -465,15 +479,16 @@ function taskDetail(request: IncomingMessage, response: ServerResponse, tasks: T
       break;
     }
     case "PATCH":
-      void updateTask(request, response, tasks, id).catch(() => {
-        if (!response.destroyed && !response.headersSent) {
-          sendJson(response, 500, { error: "Internal server error" });
-        }
-      });
+      void updateTask(request, response, tasks, id).catch((error: unknown) => sendTaskWriteError(response, error));
       return;
     case "DELETE":
-      if (writeTask(request, response, tasks, id, () => tasks.delete(id))) {
-        response.writeHead(204).end();
+      try {
+        if (writeTask(request, response, tasks, id, () => tasks.delete(id))) {
+          response.writeHead(204).end();
+          return;
+        }
+      } catch (error) {
+        sendTaskWriteError(response, error);
         return;
       }
       if (response.headersSent) {
@@ -596,11 +611,8 @@ export function createApi(databasePath = ":memory:") {
       }
       const importing = path === "/tasks/import";
       const store = importing ? importIdempotency : batchIdempotency;
-      void createTaskBatch(request, response, registerBatch, store, importing ? "ndjson" : "json").catch(() => {
-        if (!response.destroyed && !response.headersSent) {
-          sendJson(response, 500, { error: "Internal server error" });
-        }
-      });
+      void createTaskBatch(request, response, registerBatch, store, importing ? "ndjson" : "json")
+        .catch((error: unknown) => sendTaskWriteError(response, error));
       return;
     }
 
@@ -644,11 +656,8 @@ export function createApi(databasePath = ":memory:") {
       if (request.method === "GET" || request.method === "HEAD") {
         listTasks(request, response, tasks);
       } else if (request.method === "POST") {
-        void createTask(request, response, tasks, idempotency).catch(() => {
-          if (!response.destroyed && !response.headersSent) {
-            sendJson(response, 500, { error: "Internal server error" });
-          }
-        });
+        void createTask(request, response, tasks, idempotency)
+          .catch((error: unknown) => sendTaskWriteError(response, error));
       } else {
         sendJson(response, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD, POST" });
       }

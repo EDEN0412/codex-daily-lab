@@ -16,6 +16,7 @@ const taskDetailHeaders = {
 const taskDetailSuccessHeaders = { ...taskDetailHeaders, "Content-Length": header("TaskListContentLength") };
 const taskUpdatedHeaders = { ...requestIdHeaders, ETag: taskDetailHeaders.ETag };
 const taskNotModified = { description: "Task unchanged. No response body.", headers: taskDetailHeaders };
+const retryAfterHeaders = { ...requestIdHeaders, "Retry-After": header("TaskWriteRetryAfter") };
 const taskIdParameter = {
   name: "id",
   in: "path",
@@ -67,7 +68,7 @@ const creationErrors = {
   "413": response("BodyTooLarge"),
   "415": response("UnsupportedMediaType"),
   "500": response("InternalError"),
-  "503": response("IdempotencyCapacity"),
+  "503": response("TaskCreationUnavailable"),
 };
 const exportParameters = [
   { $ref: "#/components/parameters/ExportAcceptEncoding" },
@@ -253,6 +254,7 @@ export const openApiDocument = {
           "413": response("BodyTooLarge"),
           "415": response("UnsupportedMediaType"),
           "500": response("InternalError"),
+          "503": response("TaskStorageBusy"),
         },
       },
       delete: {
@@ -264,6 +266,7 @@ export const openApiDocument = {
           "404": response("TaskNotFound"),
           "412": response("TaskPreconditionFailed"),
           "500": response("InternalError"),
+          "503": response("TaskStorageBusy"),
         },
       },
     },
@@ -558,6 +561,10 @@ export const openApiDocument = {
       },
     },
     headers: {
+      TaskWriteRetryAfter: {
+        description: "Suggested retry delay in seconds when SQLite is busy",
+        schema: { type: "integer", minimum: 1 },
+      },
       TaskLocation: {
         description: "Relative URL for the created task",
         required: true,
@@ -637,7 +644,8 @@ export const openApiDocument = {
       BodyTooLarge: jsonResponse("Request body exceeds the byte limit", "ErrorResponse"),
       UnsupportedMediaType: jsonResponse("Unexpected or missing Content-Type", "ErrorResponse"),
       InternalError: jsonResponse("Internal server or storage error", "ErrorResponse"),
-      IdempotencyCapacity: jsonResponse("The maximum of 1,000 active keys for this operation has been reached", "ErrorResponse"),
+      TaskCreationUnavailable: jsonResponse("Task storage is busy or the operation has 1,000 active idempotency keys", "ErrorResponse", retryAfterHeaders),
+      TaskStorageBusy: jsonResponse("Task storage is temporarily busy. Retry after the suggested delay.", "ErrorResponse", retryAfterHeaders),
     },
   },
 };
