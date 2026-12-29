@@ -169,3 +169,71 @@ test("updates and deletions survive reopening the database without reusing IDs",
   const next = await restarted.post("", { title: "Next" }, "third");
   assert.deepEqual(await next.json(), { id: 3, title: "Next" });
 });
+
+test("conditional update and deletion across API instances cannot both succeed", async (t) => {
+  const { start } = await setup(t);
+  const first = await start();
+  const second = await start();
+  const created = await first.post("", { title: "Original" }, "original");
+  assert.equal(created.status, 201);
+  await created.json();
+  const firstUrl = first.url + "/1";
+  const secondUrl = second.url + "/1";
+  const read = await fetch(firstUrl);
+  const etag = read.headers.get("etag");
+  assert.ok(etag);
+  await read.json();
+
+  const [patch, remove] = await Promise.all([
+    fetch(firstUrl, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "If-Match": etag },
+      body: '{"title":"Updated"}',
+    }),
+    fetch(secondUrl, { method: "DELETE", headers: { "If-Match": etag } }),
+  ]);
+  if (patch.status === 200) {
+    assert.equal(remove.status, 412);
+    assert.deepEqual(await second.list(), { tasks: [{ id: 1, title: "Updated" }] });
+  } else {
+    assert.equal(patch.status, 404);
+    assert.equal(remove.status, 204);
+    assert.deepEqual(await first.list(), { tasks: [] });
+  }
+  await patch.text();
+  await remove.text();
+});
+
+test("a held SQLite write lock returns a retryable response and the same update can succeed later", async (t) => {
+  const { path, start } = await setup(t);
+  const api = await start();
+  const created = await api.post("", { title: "Original" }, "original");
+  assert.equal(created.status, 201);
+  await created.json();
+  const url = api.url + "/1";
+  const read = await fetch(url);
+  const etag = read.headers.get("etag");
+  assert.ok(etag);
+  await read.json();
+  const options = {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "If-Match": etag },
+    body: '{"title":"Updated"}',
+  };
+
+  const locker = new DatabaseSync(path);
+  try {
+    locker.exec("BEGIN IMMEDIATE");
+    const unavailable = await fetch(url, options);
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.headers.get("retry-after"), "1");
+    assert.deepEqual(await unavailable.json(), { error: "Task storage is busy" });
+    assert.deepEqual(await api.list(), { tasks: [{ id: 1, title: "Original" }] });
+  } finally {
+    locker.close();
+  }
+
+  const retry = await fetch(url, options);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { id: 1, title: "Updated" });
+});
