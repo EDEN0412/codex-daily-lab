@@ -237,3 +237,53 @@ test("a held SQLite write lock returns a retryable response and the same update 
   assert.equal(retry.status, 200);
   assert.deepEqual(await retry.json(), { id: 1, title: "Updated" });
 });
+
+test("batch and NDJSON idempotency replay and recovery work across instances during write contention", async (t) => {
+  const { path, start } = await setup(t);
+  const first = await start();
+  const second = await start();
+  const key = "same-key";
+
+  for (const [endpoint, body, changedBody, pendingBody, expectedTasks] of [
+    ["/batch", { tasks: [{ title: "Batch" }] }, { tasks: [{ title: "Changed batch" }] },
+      { tasks: [{ title: "Next batch" }] }, [{ id: 1, title: "Batch" }]],
+    ["/import", '{"title":"Import"}\n', '{"title":"Changed import"}\n',
+      '{"title":"Next import"}\n', [{ id: 3, title: "Import" }]],
+  ]) {
+    const initial = await first.post(endpoint, body, key);
+    assert.equal(initial.status, 201);
+    assert.equal(initial.headers.get("idempotency-replayed"), "false");
+    assert.deepEqual(await initial.json(), { tasks: expectedTasks });
+
+    const locker = new DatabaseSync(path);
+    try {
+      locker.exec("BEGIN IMMEDIATE");
+      const replay = await second.post(endpoint, body, key);
+      assert.equal(replay.status, 201);
+      assert.equal(replay.headers.get("idempotency-replayed"), "true");
+      assert.deepEqual(await replay.json(), { tasks: expectedTasks });
+
+      const conflict = await second.post(endpoint, changedBody, key);
+      assert.equal(conflict.status, 409);
+      await conflict.json();
+
+      const busy = await second.post(endpoint, pendingBody, "pending");
+      assert.equal(busy.status, 503);
+      assert.equal(busy.headers.get("retry-after"), "1");
+      await busy.json();
+    } finally {
+      locker.close();
+    }
+
+    const results = await Promise.all([
+      first.post(endpoint, pendingBody, "pending"),
+      second.post(endpoint, pendingBody, "pending"),
+    ]);
+    assert.deepEqual(results.map((result) => result.headers.get("idempotency-replayed")).sort(), ["false", "true"]);
+    for (const response of results) {
+      assert.equal(response.status, 201);
+      assert.equal((await response.json()).tasks[0].id, expectedTasks[0].id + 1);
+    }
+  }
+  assert.deepEqual((await second.list()).tasks.map(({ title }) => title), ["Batch", "Next batch", "Import", "Next import"]);
+});
