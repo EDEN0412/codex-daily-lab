@@ -8,6 +8,8 @@ type Result<T> =
   | { status: "conflict" }
   | { status: "full" };
 
+type ExistingResult<T> = { status: "replayed"; value: T } | { status: "conflict" };
+
 export class TaskIdempotency<T> {
   constructor(
     private readonly database: DatabaseSync,
@@ -15,9 +17,16 @@ export class TaskIdempotency<T> {
   ) {}
 
   create(key: string, title: string, createTask: () => T, now = Date.now()): Result<T> {
+    const fingerprint = JSON.stringify(title);
+    const existing = this.findActive(key, fingerprint, now);
+    if (existing) {
+      return existing;
+    }
+
     this.database.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.createOrReplay(key, title, createTask, now);
+      // Another connection may have registered the key since the first lookup.
+      const result = this.findActive(key, fingerprint, now) ?? this.createWithKey(key, fingerprint, createTask, now);
       this.database.exec("COMMIT");
       return result;
     } catch (error) {
@@ -28,18 +37,19 @@ export class TaskIdempotency<T> {
     }
   }
 
-  private createOrReplay(key: string, title: string, createTask: () => T, now: number): Result<T> {
-    this.database.prepare("DELETE FROM task_idempotency WHERE expires_at <= ?").run(now);
-    const fingerprint = JSON.stringify(title);
+  private findActive(key: string, fingerprint: string, now: number): ExistingResult<T> | undefined {
     const existing = this.database.prepare(
-      "SELECT fingerprint, response_json FROM task_idempotency WHERE scope = ? AND key = ?",
-    ).get(this.scope, key);
+      "SELECT fingerprint, response_json FROM task_idempotency WHERE scope = ? AND key = ? AND expires_at > ?",
+    ).get(this.scope, key, now);
     if (existing) {
       return existing.fingerprint === fingerprint
         ? { status: "replayed", value: JSON.parse(existing.response_json as string) as T }
         : { status: "conflict" };
     }
+  }
 
+  private createWithKey(key: string, fingerprint: string, createTask: () => T, now: number): Result<T> {
+    this.database.prepare("DELETE FROM task_idempotency WHERE expires_at <= ?").run(now);
     const count = this.database.prepare(
       "SELECT COUNT(*) AS count FROM task_idempotency WHERE scope = ?",
     ).get(this.scope);
