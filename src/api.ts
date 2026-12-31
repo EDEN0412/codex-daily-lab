@@ -384,6 +384,13 @@ async function readTaskTitle(
   return title;
 }
 
+function idempotencyHeaders(result: { status: "created" | "replayed"; expiresAt: number }): Record<string, string> {
+  return {
+    "Idempotency-Replayed": String(result.status === "replayed"),
+    "Idempotency-Expires-At": new Date(result.expiresAt).toISOString(),
+  };
+}
+
 async function createTask(
   request: IncomingMessage,
   response: ServerResponse,
@@ -424,7 +431,7 @@ async function createTask(
   }
   sendJson(response, 201, result.value, {
     Location: `/tasks/${result.value.id}`,
-    "Idempotency-Replayed": String(result.status === "replayed"),
+    ...idempotencyHeaders(result),
   });
 }
 
@@ -555,7 +562,7 @@ async function createTaskBatch(
     sendJson(response, 503, { error: "Idempotency-Key capacity reached" });
     return;
   }
-  sendJson(response, 201, { tasks: result.value }, { "Idempotency-Replayed": String(result.status === "replayed") });
+  sendJson(response, 201, { tasks: result.value }, idempotencyHeaders(result));
 }
 
 export function createApi(databasePath = ":memory:") {

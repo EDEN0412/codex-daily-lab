@@ -73,6 +73,20 @@ test("the bounded cache preserves live retries, expires old keys, and then admit
   assert.equal(store.create("key-0", "First", createTask, 600_000).status, "created");
 });
 
+test("a new idempotency key expires ten minutes after obtaining the write lock", (t) => {
+  const database = openTaskDatabase(":memory:");
+  t.after(() => database.close());
+  const store = new TaskIdempotency(database, "single");
+  const times = [1_000, 4_000];
+  t.mock.method(Date, "now", () => times.shift());
+  const result = store.create("key", "First", () => ({ id: 1, title: "First" }));
+  assert.equal(result.status, "created");
+  assert.equal(result.expiresAt, 604_000);
+  assert.equal(store.create("key", "First", () => assert.fail("must replay"), 603_999).expiresAt, 604_000);
+  const replacement = store.create("key", "First", () => ({ id: 2, title: "First" }), 604_000);
+  assert.deepEqual(replacement, { status: "created", value: { id: 2, title: "First" }, expiresAt: 1_204_000 });
+});
+
 test("replaying a previously deleted task does not restore it or reuse its ID", async (t) => {
   const server = createApi().listen(0, "127.0.0.1");
   await once(server, "listening");

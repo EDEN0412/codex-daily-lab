@@ -83,10 +83,14 @@ test("file storage retains tasks and all idempotency scopes after restarting the
     ["/batch", { tasks: [{ title: "Batch" }] }, { tasks: [{ id: 2, title: "Batch" }] }],
     ["/import", '{"title":"Imported"}\n', { tasks: [{ id: 3, title: "Imported" }] }],
   ];
+  const expiresByEndpoint = new Map();
   for (const [endpoint, body, expected] of operations) {
     const response = await api.post(endpoint, body, "shared-key");
     assert.equal(response.status, 201);
     assert.equal(response.headers.get("idempotency-replayed"), "false");
+    const expires = response.headers.get("idempotency-expires-at");
+    assert.equal(new Date(expires).toISOString(), expires);
+    expiresByEndpoint.set(endpoint, expires);
     assert.deepEqual(await response.json(), expected);
   }
   await api.close();
@@ -96,6 +100,7 @@ test("file storage retains tasks and all idempotency scopes after restarting the
     const response = await restarted.post(endpoint, body, "shared-key");
     assert.equal(response.status, 201);
     assert.equal(response.headers.get("idempotency-replayed"), "true");
+    assert.equal(response.headers.get("idempotency-expires-at"), expiresByEndpoint.get(endpoint));
     assert.deepEqual(await response.json(), expected);
   }
 
@@ -286,4 +291,33 @@ test("batch and NDJSON idempotency replay and recovery work across instances dur
     }
   }
   assert.deepEqual((await second.list()).tasks.map(({ title }) => title), ["Batch", "Next batch", "Import", "Next import"]);
+});
+
+test("expired keys create one new task when reused concurrently across API instances", async (t) => {
+  const { path, start } = await setup(t);
+  const first = await start();
+  const second = await start();
+  const initial = await first.post("", { title: "Original" }, "shared");
+  assert.equal(initial.status, 201);
+  assert.deepEqual(await initial.json(), { id: 1, title: "Original" });
+  const database = new DatabaseSync(path);
+  try {
+    database.prepare("UPDATE task_idempotency SET expires_at = 0 WHERE scope = ? AND key = ?").run("single", "shared");
+  } finally {
+    database.close();
+  }
+
+  const results = await Promise.all([
+    first.post("", { title: "New task" }, "shared"),
+    second.post("", { title: "New task" }, "shared"),
+  ]);
+  assert.deepEqual(results.map((result) => result.headers.get("idempotency-replayed")).sort(), ["false", "true"]);
+  const expires = results[0].headers.get("idempotency-expires-at");
+  assert.ok(Date.parse(expires) > Date.now());
+  for (const result of results) {
+    assert.equal(result.status, 201);
+    assert.equal(result.headers.get("idempotency-expires-at"), expires);
+    assert.deepEqual(await result.json(), { id: 2, title: "New task" });
+  }
+  assert.deepEqual(await second.list(), { tasks: [{ id: 1, title: "Original" }, { id: 2, title: "New task" }] });
 });
