@@ -6,6 +6,7 @@ const requestIdHeaders = { "X-Request-ID": header("RequestId") };
 const createdHeaders = {
   ...requestIdHeaders,
   "Idempotency-Replayed": header("IdempotencyReplayed"),
+  "Idempotency-Expires-At": header("IdempotencyExpiresAt"),
 };
 const singleTaskCreatedHeaders = { ...createdHeaders, Location: header("TaskLocation") };
 const taskDetailHeaders = {
@@ -574,6 +575,10 @@ export const openApiDocument = {
         description: "Server-generated request identifier",
         required: true,
         schema: { type: "string", format: "uuid" },
+      },
+      IdempotencyExpiresAt: {
+        description: "UTC expiration of the idempotency key. Present on successful keyed writes and replays.",
+        schema: { type: "string", format: "date-time" },
       },
       IdempotencyReplayed: {
         description: "Present when the request uses an idempotency key",
