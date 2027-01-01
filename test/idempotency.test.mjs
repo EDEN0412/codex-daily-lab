@@ -66,10 +66,14 @@ test("the bounded cache preserves live retries, expires old keys, and then admit
   for (let i = 0; i < 1_000; i++) {
     assert.equal(store.create(`key-${i}`, "First", createTask, 0).status, "created");
   }
-  assert.equal(store.create("extra", "First", unexpectedCreation, 599_999).status, "full");
+  database.prepare("INSERT INTO task_idempotency VALUES (?, ?, ?, ?, ?)").run("batch", "expired", '""', "[]", 0);
+  assert.deepEqual(store.create("extra", "First", unexpectedCreation, 598_999), { status: "full", retryAfterSeconds: 2 });
+  assert.deepEqual(store.create("extra", "First", unexpectedCreation, 599_999), { status: "full", retryAfterSeconds: 1 });
+  assert.ok(database.prepare("SELECT key FROM task_idempotency WHERE scope = 'batch'").get());
   assert.equal(store.create("key-0", "First", unexpectedCreation, 599_999).status, "replayed");
   assert.equal(store.create("key-0", "Changed", unexpectedCreation, 599_999).status, "conflict");
   assert.equal(store.create("extra", "First", createTask, 600_000).status, "created");
+  assert.equal(database.prepare("SELECT key FROM task_idempotency WHERE scope = 'batch'").get(), undefined);
   assert.equal(store.create("key-0", "First", createTask, 600_000).status, "created");
 });
 

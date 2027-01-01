@@ -426,7 +426,7 @@ async function createTask(
     return;
   }
   if (result.status === "full") {
-    sendJson(response, 503, { error: "Idempotency-Key capacity reached" });
+    sendJson(response, 503, { error: "Idempotency-Key capacity reached" }, { "Retry-After": String(result.retryAfterSeconds) });
     return;
   }
   sendJson(response, 201, result.value, {
@@ -559,7 +559,7 @@ async function createTaskBatch(
     return;
   }
   if (result.status === "full") {
-    sendJson(response, 503, { error: "Idempotency-Key capacity reached" });
+    sendJson(response, 503, { error: "Idempotency-Key capacity reached" }, { "Retry-After": String(result.retryAfterSeconds) });
     return;
   }
   sendJson(response, 201, { tasks: result.value }, idempotencyHeaders(result));

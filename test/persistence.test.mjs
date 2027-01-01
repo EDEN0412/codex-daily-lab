@@ -321,3 +321,28 @@ test("expired keys create one new task when reused concurrently across API insta
   }
   assert.deepEqual(await second.list(), { tasks: [{ id: 1, title: "Original" }, { id: 2, title: "New task" }] });
 });
+
+test("idempotency capacity reports when a slot may reopen and still permits another registration scope", async (t) => {
+  const { path, start } = await setup(t);
+  const api = await start();
+  const expires = Date.now() + 60_000;
+  const database = new DatabaseSync(path);
+  try {
+    database.prepare(`
+      WITH RECURSIVE keys(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM keys WHERE id < 1000)
+      INSERT INTO task_idempotency
+      SELECT 'single', 'seed-' || id, '""', '{}', ? FROM keys
+    `).run(expires);
+  } finally {
+    database.close();
+  }
+  const saturated = await api.post("", { title: "Blocked" }, "new-key");
+  assert.equal(saturated.status, 503);
+  const delay = Number(saturated.headers.get("retry-after"));
+  assert.ok(delay > 0 && delay <= 60);
+  assert.deepEqual(await saturated.json(), { error: "Idempotency-Key capacity reached" });
+
+  const batch = await api.post("/batch", { tasks: [{ title: "Allowed" }] }, "new-key");
+  assert.equal(batch.status, 201);
+  assert.deepEqual(await batch.json(), { tasks: [{ id: 1, title: "Allowed" }] });
+});

@@ -39,6 +39,9 @@ const migrations = [
   (database: DatabaseSync) => {
     database.exec("CREATE INDEX task_idempotency_expires_at_idx ON task_idempotency (expires_at)");
   },
+  (database: DatabaseSync) => {
+    database.exec("CREATE INDEX task_idempotency_scope_expires_at_idx ON task_idempotency (scope, expires_at)");
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {

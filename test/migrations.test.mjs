@@ -46,18 +46,22 @@ function version(database) {
   return database.prepare("PRAGMA user_version").get().user_version;
 }
 
-test("fresh databases migrate to version 2 and repeated startups are safe", async (t) => {
+test("fresh databases migrate to version 3 and repeated startups are safe", async (t) => {
   const path = await databasePath(t);
   for (let i = 0; i < 2; i++) {
     const database = openTaskDatabase(path);
     try {
-      assert.equal(version(database), 2);
+      assert.equal(version(database), 3);
       const indexes = database.prepare("PRAGMA index_list(task_idempotency)").all();
       assert.ok(indexes.some((index) => index.name === "task_idempotency_expires_at_idx"));
       const plan = database.prepare(
         "EXPLAIN QUERY PLAN DELETE FROM task_idempotency WHERE expires_at <= ?",
       ).all(Date.now());
       assert.ok(plan.some((step) => step.detail.includes("task_idempotency_expires_at_idx")));
+      const capacityPlan = database.prepare(
+        "EXPLAIN QUERY PLAN SELECT expires_at FROM task_idempotency WHERE scope = ? AND expires_at > ? ORDER BY expires_at DESC LIMIT 1 OFFSET ?",
+      ).all("single", Date.now(), 999);
+      assert.ok(capacityPlan.some((step) => step.detail.includes("COVERING INDEX task_idempotency_scope_expires_at_idx")));
     } finally {
       database.close();
     }
@@ -77,7 +81,7 @@ test("concurrent processes initialise the same new database successfully", { tim
     run(process.execPath, ["--input-type=module", "--eval", script, moduleUrl, path], { timeout: 8_000 }),
     run(process.execPath, ["--input-type=module", "--eval", script, moduleUrl, path], { timeout: 8_000 }),
   ]);
-  inspect(path, (database) => assert.equal(version(database), 2));
+  inspect(path, (database) => assert.equal(version(database), 3));
 });
 
 test("unversioned databases retain task IDs and live idempotency keys during migration", async (t) => {
@@ -119,10 +123,10 @@ test("unversioned databases retain task IDs and live idempotency keys during mig
   } finally {
     await server[Symbol.asyncDispose]();
   }
-  inspect(path, (database) => assert.equal(version(database), 2));
+  inspect(path, (database) => assert.equal(version(database), 3));
 });
 
-test("version 1 databases apply only the remaining migration", async (t) => {
+test("version 1 databases apply the remaining migrations", async (t) => {
   const path = await databasePath(t);
   inspect(path, (database) => {
     database.exec(legacySchema);
@@ -130,7 +134,7 @@ test("version 1 databases apply only the remaining migration", async (t) => {
   });
   const database = openTaskDatabase(path);
   try {
-    assert.equal(version(database), 2);
+    assert.equal(version(database), 3);
     assert.ok(database.prepare(
       "SELECT name FROM sqlite_schema WHERE name = 'task_idempotency_expires_at_idx'",
     ).get());
@@ -174,7 +178,7 @@ test("newer schema versions are rejected without modifying existing tables", asy
     database.exec("INSERT INTO future_tasks VALUES ('keep me')");
     database.exec("PRAGMA user_version = 99");
   });
-  assert.throws(() => openTaskDatabase(path), /version 99 is newer than supported version 2/);
+  assert.throws(() => openTaskDatabase(path), /version 99 is newer than supported version 3/);
   inspect(path, (database) => {
     assert.equal(version(database), 99);
     assert.equal(database.prepare("SELECT title FROM future_tasks").get().title, "keep me");
