@@ -4,7 +4,8 @@ const keyLifetimeMs = 10 * 60 * 1_000;
 const maxKeys = 1_000;
 
 type ExistingResult<T> = { status: "replayed"; value: T; expiresAt: number } | { status: "conflict" };
-type Result<T> = ExistingResult<T> | { status: "created"; value: T; expiresAt: number } | { status: "full" };
+type Result<T> = ExistingResult<T> | { status: "created"; value: T; expiresAt: number }
+  | { status: "full"; retryAfterSeconds: number };
 
 export class TaskIdempotency<T> {
   constructor(
@@ -47,14 +48,17 @@ export class TaskIdempotency<T> {
   }
 
   private createWithKey(key: string, fingerprint: string, createTask: () => T, now: number): Result<T> {
-    this.database.prepare("DELETE FROM task_idempotency WHERE expires_at <= ?").run(now);
-    const count = this.database.prepare(
-      "SELECT COUNT(*) AS count FROM task_idempotency WHERE scope = ?",
-    ).get(this.scope);
-    if (Number(count?.count) >= maxKeys) {
-      return { status: "full" };
+    // Find when the active set will fall below capacity, without cleaning up rows on a rejected request.
+    const capacity = this.database.prepare(`
+      SELECT expires_at FROM task_idempotency
+      WHERE scope = ? AND expires_at > ?
+      ORDER BY expires_at DESC LIMIT 1 OFFSET ?
+    `).get(this.scope, now, maxKeys - 1);
+    if (capacity) {
+      return { status: "full", retryAfterSeconds: Math.ceil(((capacity.expires_at as number) - now) / 1_000) };
     }
 
+    this.database.prepare("DELETE FROM task_idempotency WHERE expires_at <= ?").run(now);
     const value = createTask();
     const expiresAt = now + keyLifetimeMs;
     this.database.prepare(

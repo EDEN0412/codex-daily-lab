@@ -61,7 +61,7 @@ test("backup and restore preserve tasks, schema version, and idempotency records
     assert.match((await backup()).stdout, /SQLite backup created/);
     const snapshot = new DatabaseSync(destination, { readOnly: true });
     try {
-      assert.equal(snapshot.prepare("PRAGMA user_version").get().user_version, 2);
+      assert.equal(snapshot.prepare("PRAGMA user_version").get().user_version, 3);
       assert.equal(snapshot.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     } finally {
       snapshot.close();
@@ -169,13 +169,14 @@ test("restore upgrades an older snapshot without modifying the backup", async (t
   const backup = openTaskDatabase(destination);
   try {
     const original = new TaskStore(backup).create("Previous schema");
+    backup.exec("DROP INDEX task_idempotency_scope_expires_at_idx");
     backup.exec("DROP INDEX task_idempotency_expires_at_idx");
     backup.exec("PRAGMA user_version = 1");
 
     await restore();
     const restored = new DatabaseSync(restoredPath, { readOnly: true });
     try {
-      assert.equal(restored.prepare("PRAGMA user_version").get().user_version, 2);
+      assert.equal(restored.prepare("PRAGMA user_version").get().user_version, 3);
       assert.equal(restored.prepare("PRAGMA journal_mode").get().journal_mode, "delete");
       assert.deepEqual(new TaskStore(restored).values(), [original]);
     } finally {
@@ -208,7 +209,7 @@ test("restore rejects unusable snapshots and existing destination files without 
   try {
     backup.exec("PRAGMA user_version = 999");
     await assert.rejects(restore(), /newer than supported/);
-    backup.exec("PRAGMA user_version = 2");
+    backup.exec("PRAGMA user_version = 3");
   } finally {
     backup.close();
   }

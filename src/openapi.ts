@@ -563,7 +563,7 @@ export const openApiDocument = {
     },
     headers: {
       TaskWriteRetryAfter: {
-        description: "Suggested retry delay in seconds when SQLite is busy",
+        description: "Suggested retry delay in seconds for SQLite contention or idempotency key capacity",
         schema: { type: "integer", minimum: 1 },
       },
       TaskLocation: {
